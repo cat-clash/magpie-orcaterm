@@ -1,3 +1,31 @@
+## 0.2.0 — 2026-12-01
+
+**图片输入 + 上游动作信封剥离（真机验证通过）**
+
+### 图片
+
+- `files[]` 形状按 ref-dsh-proxy 的实测改为 `{ name, mimeType, bytes(裸 base64), details:{acp:{type:"image",mimeType}} }`；
+  之前的 `{name,type,url}` 是错的 —— 上游只认 `bytes`，不认 `uri` 或远端 URL。
+- 限额按实测：单张 10 MB、最多 10 张、总量 50 MB、MIME 白名单 png/jpeg/webp/gif；超出一律丢，不把请求撑爆。
+- 模型门控改为**白名单**：只有 `DeepSeek-V4.1-Flash`、`Kimi-K3` 声明 `attachment: true`；
+  `GLM-5.3` 收图直接 400、`Hy3` 收下但没视觉（实测），对它们主动丢图。
+
+### 信封
+
+- 上游把答案包进自己的 ACP 消息：`{"action":"completion","taskCompletion":"…"}`，
+  有时还带 ```` ```json ```` 围栏。原样透给 OpenAI 客户端 = 用户看到一坨 JSON（kimi-k3 实测就是这样）。
+- 新增 `unwrapAnswer` / `stripTrailingEnvelope` / `stripAnswerEnvelope`，流式与非流式共用；
+  流式只在真出现信封开口时才刹车（普通回答的增量边界不变），围栏包的信封整体按住到流结束再判定。
+
+### 验证
+
+- `node --test` 223/223、`node scripts/check.mjs` 83/83
+- 真机（本机 Pillow 生成「ORCA 42」PNG）：
+  · `kimi-k3` → `ORCA 42`，无信封残留，6.7s
+  · `deepseek-v4.1-flash` → `ORCA 42`，无信封残留，3.3s
+  · `glm-5.3` → `files=0`（被门控丢掉），模型如实说看不到图
+  · 非流式聚合同样返回 `ORCA 42`
+
 ## 0.1.2 — 2026-11-30
 
 **真机链路按参考实现补齐 + 连接重置兜底（magpie 里 chat 从 33% 提到 75%+）**

@@ -48,6 +48,20 @@ export const ICON =
 // 绝不能把空字符串发给上游（会回 `LLM() is not loaded`）。
 export const DEFAULT_MODEL = "TokenHub/deepseek-v4-flash"
 
+/**
+ * 实测确认「能收图」的模型（白名单）。
+ *
+ * 依据 ref-dsh-proxy/image-files.js 的实机结论：
+ *   · DeepSeek-V4.1-Flash、Kimi-K3 收图后能正确读内容；
+ *   · GLM-5.3 收到非空 `files` 直接 400（`rejected by an internal MaaS component`）；
+ *   · Hy3 接受但没视觉，同一张图两次答不同结果。
+ * 未实测的一律不进白名单 —— 声明 `attachment: true` 会让 magpie 把图丢过来，
+ * 而模型读不了时用户只会看到「它答非所问」，比直接不支持更难查。
+ */
+export const VISION_MODEL_IDS = Object.freeze(
+  new Set(["TokenHub/deepseek-v4.1-flash", "TokenHub/kimi-k3"]),
+)
+
 // 上游硬上限：超过就夹紧，不发上游（SPEC §3）
 export const MAX_TOKENS_CAP = 8096
 
@@ -251,14 +265,18 @@ export function staticModels() {
   /** @type {Record<string, object>} */
   const out = {}
   for (const spec of SPECS) {
+    const vision = VISION_MODEL_IDS.has(spec.id)
     out[spec.name] = {
       id: spec.name,
       apiId: spec.id,
       name: spec.name,
-      // 目前只跑文本：上游 files[] 能收图，但图要客户端自己转 base64，先声明不支持，
-      // 免得 magpie 把图片直接丢过来却没人转格式（声明 true 会静默吞图）
-      attachment: false,
-      modalities: { input: ["text"], output: ["text"] },
+      // 只有实测确认能收图的模型才声明 attachment：
+      //   · 能收：DeepSeek-V4.1-Flash、Kimi-K3（ref-dsh-proxy 实测出字且答对）
+      //   · 收不了：GLM-5.3（非空 files 直接 400 `rejected by an internal MaaS component`）、
+      //     Hy3（收下但没视觉，同一张图答出不同结果）
+      //   未验证的一律 false —— 声明 true 会让 magpie 把图丢过来而我们只能静默丢掉。
+      attachment: vision,
+      modalities: { input: vision ? ["text", "image"] : ["text"], output: ["text"] },
       tool_call: false,
       reasoning: spec.thinking,
       // output 用上游硬上限：声明 32000 会让客户端以为可以要更多，实际会被夹到 8096
@@ -282,6 +300,7 @@ export function providerModels() {
   /** @type {Record<string, object>} */
   const out = {}
   for (const spec of SPECS) {
+    const vision = VISION_MODEL_IDS.has(spec.id)
     out[spec.name] = {
       id: spec.name,
       name: spec.name,
@@ -293,9 +312,9 @@ export function providerModels() {
       status: "active",
       capabilities: {
         reasoning: spec.thinking,
-        attachment: false,
+        attachment: vision,
         toolcall: false,
-        input: { text: true, image: false, audio: false, video: false, pdf: false },
+        input: { text: true, image: vision, audio: false, video: false, pdf: false },
         output: { text: true },
       },
       limit: { context: spec.context, output: MAX_TOKENS_CAP },

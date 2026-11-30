@@ -1,0 +1,18 @@
+feat(images): 图片输入（files[] 用裸 base64）+ 上游动作信封剥离
+
+图片（形状按 ref-dsh-proxy 实测；之前的 {name,type,url} 是错的）：
+- files[] = { name, mimeType, bytes(裸 base64), details:{acp:{type:"image",mimeType}} }
+- 只收 data URI（上游不认 uri / 远端 URL）；限额 10MB/张、10 张、50MB；MIME 限 png/jpeg/webp/gif
+- 模型白名单：DeepSeek-V4.1-Flash / Kimi-K3 才声明 attachment=true；
+  GLM-5.3 收图直接 400、Hy3 收下但无视觉 → 对它们主动丢图
+
+信封（kimi-k3 实测把答案包成 {"action":"completion","taskCompletion":"…"}，有时还带 ```json 围栏）：
+- 新增 unwrapAnswer / stripTrailingEnvelope / stripAnswerEnvelope，流式与非流式共用
+- 流式只在真出现信封开口时刹车，普通回答的增量边界不变；围栏包的整体按住到流结束再判定
+
+验证：node --test 223/223、node scripts/check.mjs 83/83
+真机（本机 Pillow 生成「ORCA 42」PNG）：
+- kimi-k3 → ORCA 42，无信封残留，6.7s
+- deepseek-v4.1-flash → ORCA 42，无信封残留，3.3s
+- glm-5.3 → files=0（被门控丢掉），模型如实回答看不到图
+- 非流式聚合同样返回 ORCA 42

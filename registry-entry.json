@@ -1,6 +1,6 @@
 {
   "package": "magpie-orcaterm",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "name": "腾讯 OrcaTerm TENCENT",
   "providers": [
     "orcaterm"

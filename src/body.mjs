@@ -19,6 +19,7 @@ import {
   MAX_TOKENS_CAP,
   TRIM_TARGET_CHARS,
   TRIM_THRESHOLD_CHARS,
+  VISION_MODEL_IDS,
   canonicalModelId,
   modelSpecs,
   newConversationId,
@@ -137,6 +138,8 @@ const IMAGE_EXTS = {
   "image/gif": "gif",
   "image/bmp": "bmp",
 }
+// 说明：IMAGE_EXTS 现在只用于「识别这是不是图片 data URI」，
+// 真正发上游的扩展名由 extFor() 决定（上游只认 png/jpeg/webp/gif 四种）。
 
 /** 从内容块里取图片地址（data URI 与 http(s) 都认，OpenAI / Anthropic / Responses 三种写法）。 */
 function imageUrlOf(part) {
@@ -158,50 +161,99 @@ function imageUrlOf(part) {
   return ""
 }
 
-/** 图片地址 → 上游 files[] 条目；不是「图片」的地址一律不收（`javascript:` / `file:` 之类）。 */
-function fileFromUrl(url, index) {
-  const raw = String(url ?? "").trim()
-  if (!raw) return null
-  if (raw.startsWith("data:")) {
-    const m = /^data:([^;,]+)?(;base64)?,/i.exec(raw)
-    const media = (m?.[1] || "").toLowerCase()
-    if (!media.startsWith("image/")) return null // 非图片 data URI：上游 files[] 只认图片
-    const ext = IMAGE_EXTS[media] ?? "png"
-    return { name: `image-${index}.${ext}`, type: "image", url: raw }
+/**
+ * 服务端接受的图片 MIME（ref-dsh-proxy/image-files.js 实测白名单）：
+ * 只认 png / jpeg / webp / gif，其它一律会被拒。
+ */
+const ALLOWED_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"])
+
+/** 服务端限制（实测报错原文反推）：单文件 10 MB、文件数 10、总量 50 MB。 */
+const IMAGE_LIMITS = { singleBytes: 10 * 1024 * 1024, count: 10, totalBytes: 50 * 1024 * 1024 }
+
+/**
+ * 这个模型能不能收图。
+ *
+ * 用**白名单**（context.mjs 的 `VISION_MODEL_IDS`）而不是黑名单：声明 `attachment: true`
+ * 的模型必须与真正能读图的一致，否则 magpie 会把图丢过来、我们发上去、模型乱答，
+ * 用户只会觉得「这插件识图不准」。能读的名单来自 ref-dsh-proxy 的实机结论。
+ */
+export function supportsImages(model) {
+  return VISION_MODEL_IDS.has(canonicalModelId(String(model ?? "")))
+}
+
+/** 按 MIME 给扩展名 —— 服务端会看 name 的扩展名。 */
+function extFor(media) {
+  switch (media) {
+    case "image/png":
+      return "png"
+    case "image/jpeg":
+      return "jpg"
+    case "image/webp":
+      return "webp"
+    case "image/gif":
+      return "gif"
+    default:
+      return "png"
   }
-  if (/^https?:\/\//i.test(raw)) {
-    let name = `image-${index}`
-    try {
-      const u = new URL(raw)
-      const base = decodeURIComponent(u.pathname.split("/").filter(Boolean).pop() ?? "")
-      if (base) name = base
-    } catch {
-      /* 解析不了就用序号名，URL 本身照样发给上游 */
-    }
-    return { name, type: "image", url: raw }
-  }
-  return null
 }
 
 /**
- * 图片内容块 → 上游 `input.files[]`：`{ name, type, url }`。
+ * data URI → 上游 files[] 条目。
  *
- * 三次去重：同一张图在 system/多轮里重复出现时只发一次 —— 上游按 files 里的条目计费/计上下文。
+ * ⚠ 上游**只认 `bytes`（裸 base64），不接受用 `uri` 传 data:/URL**（ref-dsh-proxy 实测）。
+ *   所以这里只处理 data URI：远端 URL 我们不发（宁可留 `[image]` 占位，也不发一个必然失败的条目）。
+ */
+function fileFromDataUri(raw, index) {
+  const m = /^data:([^;,]+)?(;base64)?,(.*)$/is.exec(raw)
+  if (!m) return null
+  const media = String(m[1] ?? "").toLowerCase()
+  if (!ALLOWED_MIME.has(media)) return null // 非白名单 MIME：上游会拒
+  const base64 = String(m[3] ?? "").replace(/\s+/g, "")
+  if (!base64) return null
+  // 只在本地解一次拿真实字节数（限额用）；发上去的仍是**裸 base64 字符串**
+  const size = Buffer.from(base64, "base64").length
+  if (size === 0) return null
+  return {
+    name: `image-${index}.${extFor(media)}`,
+    mimeType: media,
+    bytes: base64, // 裸 base64，不带 data: 前缀（上游只认这个形态）
+    details: { acp: { type: "image", mimeType: media } },
+    size,
+  }
+}
+
+/**
+ * 图片内容块 → 上游 `input.files[]`。
+ *
+ * 形状来自 ref-dsh-proxy/image-files.js 的实测：
+ *   `{ name, mimeType, bytes, details: { acp: { type: "image", mimeType } } }`
+ *
+ * 去重：同一张图在 system / 多轮里重复出现时只发一次（上游按条目算上下文与体积）；
+ * 限额：单文件 10 MB、最多 10 张、总量 50 MB —— 超出直接丢，不把请求撑爆。
+ *
+ * @returns {Array<{name:string,mimeType:string,bytes:string,details:object}>}
  */
 export function toInputFiles(messages) {
   const list = Array.isArray(messages) ? messages : []
   const out = []
   const seen = new Set()
+  let total = 0
   for (const message of list) {
     const content = message?.content
     if (!Array.isArray(content)) continue
     for (const part of content) {
       const url = imageUrlOf(part)
       if (!url || seen.has(url)) continue
-      const file = fileFromUrl(url, out.length + 1)
+      const file = fileFromDataUri(url, out.length + 1)
       if (!file) continue
+      const size = file.size ?? 0
+      if (size > IMAGE_LIMITS.singleBytes) continue
+      if (out.length >= IMAGE_LIMITS.count) return out
+      if (total + size > IMAGE_LIMITS.totalBytes) return out
       seen.add(url)
-      out.push(file)
+      total += size
+      const { size: _drop, ...entry } = file // size 只用于限额，不发给上游
+      out.push(entry)
     }
   }
   return out
@@ -311,6 +363,8 @@ export function toUpstreamBody(body, { conversationId, userId, toolPrompt = "" }
 
   const modelId = canonicalModelId(body?.model ?? DEFAULT_MODEL)
   const thinking = THINKING_BY_ID.get(modelId) ?? false
+  // 模型不带视觉就主动丢图：glm-5.3 收到 files 会硬 400，hy3 收下但乱答（ref-dsh-proxy 实测）
+  const usableFiles = supportsImages(modelId) ? files : []
 
   const upstream = {
     conversationId: conversationId || newConversationId(),
@@ -321,7 +375,7 @@ export function toUpstreamBody(body, { conversationId, userId, toolPrompt = "" }
         // 思考开关跟着模型的表走：给不支持思考的模型开它，上游会回空正文
         enableThinking: thinking,
         language: "zh",
-        multimodal: files.length > 0,
+        multimodal: usableFiles.length > 0,
         // 声明空清单 = 「不给它工具」。上游跑在 RE_ACT 模式，还能自己决定调用内置能力，
         // 所以工具一律不给、也不批准；痕迹不隐藏，真调了用户能看见。
         tools: [],
@@ -338,7 +392,7 @@ export function toUpstreamBody(body, { conversationId, userId, toolPrompt = "" }
       id: randomUUID(),
       type: "start",
       input: content,
-      files,
+      files: usableFiles,
       // 恒空：历史走 transcript（见文件头）
       historyMessages: [],
       // 上游真正读 emphasisPrompt 的地方

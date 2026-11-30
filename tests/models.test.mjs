@@ -193,8 +193,14 @@ test("staticModels()：config 形状（modalities 数组 + tool_call 下划线�
     assert.equal(m.apiId, id, "apiId 才是发给上游的 wire id")
     assert.equal(m.reasoning, thinking)
     assert.equal(m.tool_call, false, "config 形状用 tool_call（下划线）")
-    assert.equal(m.attachment, false)
-    assert.deepEqual(m.modalities, { input: ["text"], output: ["text"] }, "modalities 的 input/output 是数组")
+    // 收图能力按白名单：只有实测能读图的模型才 true（见 context.mjs 的 VISION_MODEL_IDS）
+    const vision = ["DeepSeek-V4.1-Flash", "Kimi-K3"].includes(name)
+    assert.equal(m.attachment, vision, `${name} 的 attachment`)
+    assert.deepEqual(
+      m.modalities,
+      { input: vision ? ["text", "image"] : ["text"], output: ["text"] },
+      "modalities 的 input/output 是数组",
+    )
     assert.equal(m.limit.context, context)
     assert.equal(m.limit.output, MAX_TOKENS_CAP, "output 声明上游硬上限，不要虚报")
     // 形状不能混：config 形状里没有 capabilities
@@ -214,11 +220,12 @@ test("providerModels()：provider.models 形状（capabilities.input 对象 + to
     assert.equal(m.api.url, BASE_V1)
     assert.equal(m.status, "active")
     assert.equal(m.capabilities.reasoning, thinking)
-    assert.equal(m.capabilities.attachment, false)
+    const canSee = ["DeepSeek-V4.1-Flash", "Kimi-K3"].includes(name)
+    assert.equal(m.capabilities.attachment, canSee, `${name} 的 attachment`)
     assert.equal(m.capabilities.toolcall, false, "provider 形状用 toolcall（无下划线）；上游不执行工具")
     assert.deepEqual(m.capabilities.input, {
       text: true,
-      image: false,
+      image: canSee,
       audio: false,
       video: false,
       pdf: false,

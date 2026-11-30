@@ -406,12 +406,40 @@ export function translateSse(upstreamBody, { model, includeUsage = false, onActi
         // 第一帧带 role，客户端靠它初始化 message
         push(frame({ role: "assistant", content: "" }))
 
+        // 边流边发，只在两种情况下刹车：
+        //   ① 已经看到信封开口 {"action": → 从那里起一律不发（末尾统一砍掉）；
+        //   ② 尾部正好是开口的前半截（跨帧断开，比如这帧末尾只有一个 `{`）→ 留到下一帧再判。
+        // 这样普通回答仍然是逐字流式（不改变增量边界），只有真出现信封时才停。
+        let emitted = 0
+        const MARK = /\{\s*"action"\s*:/i
+        const PARTIAL = /\{\s*(?:"(?:a(?:c(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?\s*:?\s*$/i
+        // 模型常把信封当代码块写：```json ⏎ {"action":…} ⏎ ```
+        // 开头是围栏就整体按住 —— 否则围栏先流出去、收尾再把正文取出来就没处放了（无法回撤）。
+        const FENCE_START = /^\s*```/i
+        const flushPrefix = () => {
+          const acc = state.sentContent ?? ""
+          const m = MARK.exec(acc)
+          let safeLen
+          if (FENCE_START.test(acc)) {
+            safeLen = 0 // 可能是围栏包的信封：全部按住，等流结束再判定
+          } else if (m) {
+            safeLen = m.index // 信封开口之后一律不发
+          } else {
+            const p = PARTIAL.exec(acc)
+            safeLen = p ? p.index : acc.length // 可能是开口的半截 → 先留着
+          }
+          if (safeLen > emitted) {
+            push(frame({ content: acc.slice(emitted, safeLen) }))
+            emitted = safeLen
+          }
+        }
+
         const done = await readUpstream(
           upstreamBody,
           (obj) => {
             const delta = parseDelta(obj, state)
-            if (delta.content) push(frame({ content: delta.content }))
             if (delta.reasoning) push(frame({ reasoning_content: delta.reasoning }))
+            if (delta.content) flushPrefix()
           },
           control,
         )
@@ -426,12 +454,14 @@ export function translateSse(upstreamBody, { model, includeUsage = false, onActi
           return
         }
 
+        // 收尾：处理信封，再把手里保留的那段发出去
+        let finalText = stripAnswerEnvelope(state.sentContent ?? "")
         // 只有思考没有正文：把思考当正文补发。否则客户端显示一个空白回答，
         // 而用户看到的「模型没说话」其实只是它想完了没说。
-        if (!state.sentContent && state.sentReasoning) {
-          state.sentContent = state.sentReasoning
-          push(frame({ content: state.sentReasoning }))
-        }
+        if (!finalText.trim() && state.sentReasoning) finalText = state.sentReasoning
+        if (finalText.length > emitted) push(frame({ content: finalText.slice(emitted) }))
+        emitted = finalText.length
+        state.sentContent = finalText
 
         // 有帧但一个字都没有 → 显式报错，不做静默空回复（SPEC 铁律 4）
         if (!state.sentContent.trim()) {
@@ -467,6 +497,86 @@ export function translateSse(upstreamBody, { model, includeUsage = false, onActi
   })
 }
 
+/** JSON 字符串转义表（读信封里的答案用） */
+const JSON_ESCAPES = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" }
+void JSON_ESCAPES
+
+/**
+ * 这个对象是不是上游的「动作信封」：`{action, taskCompletion?}`（键名大小写都认）。
+ *
+ * 上游把回答包在自己的 ACP 消息里，网页端会 `JSON.parse` 后只显示 `taskCompletion`。
+ * 原样透给 OpenAI 客户端，用户看到的就是一坨 JSON。
+ */
+export function isActionEnvelope(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return false
+  const action = obj.action ?? obj.Action
+  return typeof action === "string" && action.trim() !== ""
+}
+
+/**
+ * 整段回答就是信封 → 取出 `taskCompletion`；不是信封就原样返回。
+ *
+ * 前缀 ```json 围栏先剥掉（模型常把 JSON 当代码块写）。
+ */
+export function unwrapAnswer(text) {
+  const raw = String(text ?? "")
+  const s = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "")
+    .trim()
+  if (!s.startsWith("{")) return raw
+  let obj
+  try {
+    obj = JSON.parse(s)
+  } catch {
+    return raw // 还在流、或模型自己写了花括号：不动它
+  }
+  if (!isActionEnvelope(obj)) return raw
+  const completion = obj.taskCompletion ?? obj.TaskCompletion
+  return typeof completion === "string" ? completion : raw
+}
+
+/**
+ * 信封缀在正文**后面**（流式最常见的形态）：从尾部把它砍掉。
+ *
+ * 从最后一个 `{"action"` 往前试：第一个尾部能整体 `JSON.parse` 成功且前面还有正文的位置就砍。
+ * 围栏算信封的一部分，不留在正文里。
+ */
+export function stripTrailingEnvelope(text) {
+  const raw = String(text ?? "")
+  const opening = /\{\s*"action"\s*:/gi
+  const starts = []
+  let m
+  while ((m = opening.exec(raw))) starts.push(m.index)
+  for (let k = starts.length - 1; k >= 0; k--) {
+    let idx = starts[k]
+    const before = raw.slice(0, idx)
+    const fence = before.match(/```(?:json)?\s*$/i)
+    if (fence) idx = before.length - fence[0].length
+    const tail = raw
+      .slice(starts[k])
+      .trim()
+      .replace(/\s*```$/, "")
+      .trim()
+    try {
+      const obj = JSON.parse(tail)
+      if (isActionEnvelope(obj) && raw.slice(0, idx).trim()) return raw.slice(0, idx).replace(/\s+$/, "")
+    } catch {
+      /* 从这里解析不成一个完整对象：试更靠前的开口 */
+    }
+  }
+  return raw
+}
+
+/** 统一入口：整段信封 → 取 taskCompletion；尾部信封 → 砍掉；都不是 → 原样 */
+export function stripAnswerEnvelope(text) {
+  const raw = String(text ?? "")
+  const whole = unwrapAnswer(raw)
+  if (whole !== raw) return whole
+  return stripTrailingEnvelope(raw)
+}
+
 /**
  * 非流式：把 SSE 流聚合成一个完整的 `chat.completion` 对象。
  *
@@ -483,6 +593,9 @@ export async function collectCompletion(upstreamBody, { model, onAction } = {}) 
 
   let content = state.sentContent
   if (!content && state.sentReasoning) content = state.sentReasoning
+  // 上游常把答案包进自己的动作信封：{"action":"completion","taskCompletion":"…"}
+  // 直接透传用户会看到一堆带花括号的 JSON（实测 kimi-k3 就这样）
+  content = stripAnswerEnvelope(content)
   if (!String(content).trim()) throw emptyFailure("上游返回了空回复（有数据帧但没有正文）")
 
   const message = { role: "assistant", content }

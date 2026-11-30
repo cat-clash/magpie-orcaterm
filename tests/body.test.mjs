@@ -207,10 +207,14 @@ test("toInputFiles：data URI 与 http(s) 都收，按出现顺序命名", () =>
       ],
     },
   ])
-  assert.deepEqual(files, [
-    { name: "image-1.png", type: "image", url: "data:image/png;base64,AAAA" },
-    { name: "cat.jpg", type: "image", url: "https://example.com/shots/cat.jpg?sig=1" },
-  ])
+  // 只收 data URI：上游只认 bytes，发 URL 上去必然失败（ref-dsh-proxy 实测）
+  assert.equal(files.length, 1)
+  assert.deepEqual(files[0], {
+    name: "image-1.png",
+    mimeType: "image/png",
+    bytes: "AAAA",
+    details: { acp: { type: "image", mimeType: "image/png" } },
+  })
 })
 
 test("toInputFiles：同一张图只发一次；非图片地址一律不收", () => {
@@ -228,7 +232,7 @@ test("toInputFiles：同一张图只发一次；非图片地址一律不收", ()
     },
   ])
   assert.equal(files.length, 1, "同一张图重复出现只发一次；危险 scheme 与非图片 data URI 全部丢掉")
-  assert.equal(files[0].url, "data:image/png;base64,SAME")
+  assert.equal(files[0].bytes, "SAME")
 })
 
 test("toInputFiles：Anthropic 风格的 base64 source 也认", () => {
@@ -238,11 +242,20 @@ test("toInputFiles：Anthropic 风格的 base64 source 也认", () => {
       content: [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: "BBBB" } }],
     },
   ])
-  assert.deepEqual(files, [{ name: "image-1.jpg", type: "image", url: "data:image/jpeg;base64,BBBB" }])
+  assert.deepEqual(files, [
+    {
+      name: "image-1.jpg",
+      mimeType: "image/jpeg",
+      bytes: "BBBB",
+      details: { acp: { type: "image", mimeType: "image/jpeg" } },
+    },
+  ])
 })
 
 test("toUpstreamBody：图片进 input.files，setting.multimodal 跟着变", () => {
   const body = toUpstreamBody({
+    // 必须用有视觉的模型，否则图会被主动丢掉（见 images.test.mjs 的门控用例）
+    model: "kimi-k3",
     messages: [
       {
         role: "user",
@@ -254,7 +267,12 @@ test("toUpstreamBody：图片进 input.files，setting.multimodal 跟着变", ()
     ],
   })
   assert.deepEqual(body.input.files, [
-    { name: "image-1.webp", type: "image", url: "data:image/webp;base64,WWWW" },
+    {
+      name: "image-1.webp",
+      mimeType: "image/webp",
+      bytes: "WWWW",
+      details: { acp: { type: "image", mimeType: "image/webp" } },
+    },
   ])
   assert.equal(body.user.setting.multimodal, true)
   assert.ok(body.input.input.includes("[image]"), "正文里留占位，图本身走 files[]")

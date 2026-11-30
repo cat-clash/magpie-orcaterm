@@ -1,6 +1,6 @@
 # 腾讯 OrcaTerm · magpie / OpenCode 供应商插件
 
-> `0.1.2` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
+> `0.2.0` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
 >
 > 本文档只描述**当前代码**的行为。版本变更历史见 [`CHANGELOG.md`](./CHANGELOG.md)，
 > 各家反代仓库的方案取舍见 [`INTEGRATION.md`](./INTEGRATION.md)。
@@ -151,7 +151,8 @@ magpie provider test orcaterm            # 出字验证
 - 上游**没有** `system` 字段，但有一个**未公开**的高优先级槽位 `emphasisPrompt`：
   内容被拼到服务端系统提示词后部，能压过 OrcaTerm 的出厂人设（「你是云端运维助手」）。
 - `historyMessages` 恒空，历史以 transcript 形式写进 `input.input`；
-- 图片放 `input.files[]`（data URI 与 http(s) URL 都收）。
+- 图片放 `input.files[]`：`{ name, mimeType, bytes(裸 base64), details:{acp:{type:"image",mimeType}} }`。
+  只收 data URI（上游不认 `uri`/远端 URL），MIME 白名单 png / jpeg / webp / gif。
 
 ---
 
@@ -249,10 +250,13 @@ HTTP 200 在这里不代表成功。`signIn` 标记走响应头 `x-magpie-sign-i
    `remote_write` / `remote_grep`，操作的是 OrcaTerm 连着的**那台服务器**的文件，不是调用方本机。
    拿本地路径试会得到「文件不存在」—— 那是行为正确，不是 bug。默认档位是 `safe`
    （只桥 `Bash` → `execute_command`、`WebFetch` → `fetch`），由 `ORCATERM_TOOLS_BRIDGE` 控制。
-3. **图片仅部分模型，而且本版本没开**。上游侧只有部分模型能收图（DeepSeek / Kimi 系可以，
-   GLM-5.3 直接 400），但当前 `staticModels()` 与 `providerModels()` 一律声明
-   `attachment: false` / `capabilities.input.image = false`：图要客户端先转 base64 塞进
-   `files[]`，这条转换链路还没做，声明 true 只会静默吞图。所以现在选哪个模型都收不了图。
+3. **图片仅部分模型支持**，目前只有两个模型能收：`DeepSeek-V4.1-Flash` 与 `Kimi-K3`（实测能正确读出图里的文字）。
+   其余模型 `attachment: false` —— 尤其 **GLM-5.3 收到非空 `files` 直接 400**
+   （`rejected by an internal MaaS component`），**Hy3 收下但没视觉**（同一张图两次答不同结果）。
+   对不支持的模型，插件会主动把图丢掉，不让请求撞 400。
+   图片必须以 **base64 data URI** 提供（`data:image/png;base64,…`）；远端 URL 不会被发送，
+   因为上游只认 `files[].bytes`，不认 `uri`。服务端限制：单张 10 MB、最多 10 张、总量 50 MB，
+   MIME 仅 png / jpeg / webp / gif。
 4. **协议会变**。这是未公开接口，没有版本承诺，改版即瘫，只能靠测试和 probe 对齐。
 5. **`emphasisPrompt` 是未公开字段**。它是目前唯一能压过出厂人设的槽位；一旦上游改掉它，
    表现为「系统提示词不生效」。兜底是把 system 拼进 `input.input` 前缀，但那只是用户输入，
@@ -272,8 +276,8 @@ HTTP 200 在这里不代表成功。`signIn` 标记走响应头 `x-magpie-sign-i
   且 2 小时可自动续期）。
 - **对话内容会发到上游**（`lightai.cloud.tencent.com` / `orcaterm.com`），与你在网页版
   OrcaTerm 里聊天的数据路径一致。别在对话里贴凭据、密钥、身份证号这类东西。
-- 图片这条路本版本没开（见第 9 节第 3 条）。将来开了，图会以 base64 形式随请求发出 ——
-  到那时选图前想一下这张图能不能给出去。
+- **图片会以 base64 随请求发到上游**（仅 `DeepSeek-V4.1-Flash` / `Kimi-K3`，见第 9 节第 3 条）。
+  选图前先想一下这张图能不能给出去。
 - 从本机浏览器导入时，插件起的是**隔离 profile**，不读你日常浏览器的 cookie 库
   （Chrome 127+ / 新版 Edge 用 App-Bound 加密，第三方进程本就读不出）。
 - 错误信息里的 URL 会去查询串（`redactUrl`），避免把 `skey` 写进日志。
