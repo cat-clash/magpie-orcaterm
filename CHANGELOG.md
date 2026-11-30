@@ -1,3 +1,14 @@
+## 0.1.1 — 2026-11-30
+
+**登录真的能用了：四处实测出来的 bug 一起修**
+
+- **读不到 cookie**：`cookies()` 原来走 `Network.getCookies`（页面会话级），在真实 profile 上实测返回 **0 条**；浏览器级 `Storage.getCookies` 同一 profile 返回 59 条含 `uin`/`skey`。改为浏览器级优先、Network 版兜底。
+- **读到也不认**：`pickConsoleCreds` 把 30 个腾讯域 cookie 拼成一条串再解析，而 `.cloud.tencent.com` 与 `.cloud.tencent.cn` 各有 `uin`/`skey` → 重复键被严格解析器判废。改为按名字精确取、按域名优先级挑。
+- **skey 被判成占位符**：原字符集不含 `*` `@` `!`，而真实 skey（44 字符）会含这些。放宽为「不含空白 / 分号 / 引号」，另加独立占位符判据。
+- **不再干等 300 秒**：实测 `orcaterm.ai/terminal` 只发 `ot_sid`，**铸不出** `__Secure-ot_session`（那条链路要 OrcaTerm 自己的微信 OAuth）。改为给 8 秒宽限，拿不到立即用控制台 cookie 返回。
+
+验证：`node --test` 205/205，`node scripts/check.mjs` 83/83；端到端 `callback()` 返回 `kind=cookie`、access 68 字符、账号 `OrcaTerm·控制台`。
+
 # 变更记录
 
 格式：每个版本一节，`## <版本> — <日期>`。一节里三段，按「问题 / 做法 / 验证」写，

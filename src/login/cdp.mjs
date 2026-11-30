@@ -573,10 +573,27 @@ export async function openBrowserSession({
     /**
      * 读**当前浏览器上下文里所有** cookie。
      *
-     * 故意不传 `urls`：登录过程会跨 cloud.tencent.com / orcaterm.ai / orcaterm.com
+     * ⚠ 2026-11-30 实测（本机 Chrome，同一个 profile）：
+     *   · `Storage.getCookies`（浏览器级，不带 sessionId）→ 59 条，含 `uin`/`skey` ✅
+     *   · `Network.getCookies {}`（页面会话级）→ **0 条** ❌
+     *   两者读的是同一个 profile，差别只在层级。参考实现（ref-orcaterm/login.mjs、
+     *   ref-dsh-proxy/auto-login.js）用的是 Network 版，但它们是在**导航之后**才读；
+     *   我们是在登录页轮询，页面会话的 Network 域拿不到别的域名的 cookie。
+     *   所以先走浏览器级，再把 Network 版留作兜底 —— 不能只留一种。
+     *
+     * 故意不传 `urls`：登录过程跨 cloud.tencent.com / orcaterm.ai / orcaterm.com
      * 好几个域，按 url 过滤极容易漏（漏一次就是「登录成功但读不到」）。
      */
     async cookies() {
+      // ① 浏览器级：最全
+      try {
+        const all = await client.call("Storage.getCookies", {})
+        const list = Array.isArray(all?.cookies) ? all.cookies : []
+        if (list.length > 0) return list
+      } catch {
+        /* 老版本浏览器可能没有 Storage 域，落到下面的兜底 */
+      }
+      // ② 页面会话级：兜底
       const r = await call("Network.getCookies", {})
       return Array.isArray(r?.cookies) ? r.cookies : []
     },

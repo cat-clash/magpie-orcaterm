@@ -37,7 +37,12 @@ const UIN_RE = /^o?\d{4,}$/i
  * 长度下限 8 是刻意的 —— 用来挡 `skey=xxx` / `skey=<skey>` 这类占位符：
  * 真的控制台 skey 是几十到上百字符。
  */
-const SKEY_RE = /^[A-Za-z0-9_\-+/=.%]{8,512}$/
+// ⚠ 2026-11-30 实测：真实 skey 是 44 字符，且**会包含 `*` `@` `!` `~` 这类字符**。
+//   早先这里限制成 `[A-Za-z0-9_\-+/=.%]`，于是合法 skey 被判成 BAD_SKEY ——
+//   现象是「明明登录了、cookie 也读到了，插件却说形状不对」。
+//   真正要拦的只有：含空白 / 分号 / 引号（会把 Cookie 头拼坏），以及明显是占位符。
+const SKEY_RE = /^[^\s;"'\\]{8,512}$/
+const SKEY_PLACEHOLDER_RE = /^(?:x{3,}|skey|your[_-]?skey|placeholder|<.*>)$/i
 
 /** `__Secure-ot_session` 的值：`<uuid>.<43 字符 base64url>`，约 80 字符。 */
 const SESSION_VALUE_RE = /^[A-Za-z0-9_\-.]{16,4096}$/
@@ -218,7 +223,7 @@ export function parseCookiePairs(pairs) {
         "请只复制值本身，不要带 `uin=` 前缀之外的东西或引号。",
     )
   }
-  if (!SKEY_RE.test(skey)) {
+  if (!SKEY_RE.test(skey) || SKEY_PLACEHOLDER_RE.test(skey)) {
     throw new CookieError(
       "BAD_SKEY",
       "`skey` 的形状不对（含分号/空白，或看起来是占位符）。真的 skey 是不含空白的长串，" +
@@ -303,7 +308,7 @@ export function normalizeCookieHeader(creds) {
 export function isComplete(creds) {
   const uin = String(creds?.uin ?? "").trim()
   const skey = String(creds?.skey ?? "").trim()
-  return UIN_RE.test(uin) && SKEY_RE.test(skey)
+  return UIN_RE.test(uin) && SKEY_RE.test(skey) && !SKEY_PLACEHOLDER_RE.test(skey)
 }
 
 /**

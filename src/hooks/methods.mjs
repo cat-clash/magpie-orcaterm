@@ -61,6 +61,15 @@ const DEFAULT_IMPORT_TIMEOUT_MS = 20 * 1000
 /** 轮询 cookie 的间隔。太密没必要（浏览器写 cookie 不会更快），太疏用户觉得卡。 */
 const POLL_MS = 1200
 
+/**
+ * 拿到控制台会话后，最多再等多久去碰运气拿 `__Secure-ot_session`。
+ *
+ * 实测它铸不出来（见 consoleScan 里的注释），这 8 秒只是给"服务端改版后会铸了"留个口子；
+ * 早先这里是干等满 300 秒才降级，用户体验是"扫完就没反应了"。可用
+ * `options.mintGraceMs` 覆盖。
+ */
+const MINT_GRACE_MS = 8000
+
 /** `__Secure-ot_session` 的名字集合（小写比较，两种大小写拼法都认）。 */
 const SESSION_NAMES = new Set(SESSION_COOKIE_ALIASES.map((n) => n.toLowerCase()))
 
@@ -151,10 +160,28 @@ async function consoleScan(options, signal) {
 
         if (!consoleCreds) consoleCreds = pickConsoleCreds(cookies)
 
-        // 控制台会话到手 → 去终端页，让服务端为这个账号铸 __Secure-ot_session
+        // 控制台会话到手 → 去终端页看看能不能顺带铸出 __Secure-ot_session
+        //
+        // ⚠ 2026-11-30 实测：**铸不出来**。导航到 `orcaterm.ai/terminal` 只会拿到
+        //   `ot_sid`（站点自己的会话 id），不会有 `__Secure-ot_session` ——
+        //   那条新链路要的是 OrcaTerm 自己的微信 OAuth，跟控制台 SSO 不是一条线。
+        //   所以这里只给一小段宽限期（默认 8 秒）看一眼，拿不到就立刻用控制台 cookie
+        //   返回，不要像早先那样干等满 300 秒再降级 —— 用户以为卡死。
         if (consoleCreds && !navigated) {
           navigated = true
           await session.navigate(TERMINAL_URL).catch(() => {})
+          const graceUntil = Date.now() + (options.mintGraceMs ?? MINT_GRACE_MS)
+          while (Date.now() < graceUntil) {
+            if (signal?.aborted) break
+            await sleep(POLL_MS, signal)
+            const late = pickSessionValue(await session.cookies().catch(() => []))
+            if (late) return await oauthFromSession(late, options, consoleCreds)
+          }
+          return cookieCreds(consoleCreds, {
+            note:
+              "已用控制台会话登录。OrcaTerm 的 `__Secure-ot_session` 只有走它自己的微信 OAuth 才会有，" +
+              "控制台扫码铸不出来，所以这里走的是控制台 cookie 链路。",
+          })
         }
 
         if (!(await session.alive())) {
@@ -513,11 +540,29 @@ export function pickSessionValue(cookies) {
  */
 export function pickConsoleCreds(cookies) {
   const all = (cookies ?? []).filter((c) => c && c.name && c.value != null)
-  const scoped = all.filter((c) => /tencent/i.test(String(c.domain ?? "")))
-  const pool = scoped.length ? scoped : all
-  const text = pool.map((c) => `${c.name}=${c.value}`).join("; ")
-  if (!text) return null
-  const parsed = tryParseCookie(text)
+  if (!all.length) return null
+
+  // ⚠ 不能把整个 cookie 罐拼成一条串再解析：实测本机同时存在
+  //   `.cloud.tencent.com` 与 `.cloud.tencent.cn` 两份 `uin` / `skey`（共 30 个腾讯域 cookie），
+  //   拼起来就有**重复键**，严格解析器直接判废 → 表现为「明明登录了却说没读到」。
+  //   所以按名字精确取，再按域名优先级挑那一份。
+  const rank = (c) => {
+    const d = String(c.domain ?? "")
+    if (d === ".cloud.tencent.com" || d === "cloud.tencent.com") return 3
+    if (/cloud\.tencent\.com$/.test(d)) return 2
+    if (/tencent/i.test(d)) return 1
+    return 0
+  }
+  const best = (name) =>
+    all
+      .filter((c) => c.name === name && String(c.value ?? "") !== "")
+      .sort((a, b) => rank(b) - rank(a))[0]
+
+  const uin = best("uin")
+  const skey = best("skey")
+  if (!uin || !skey) return null
+
+  const parsed = tryParseCookie(`uin=${uin.value}; skey=${skey.value}`)
   return parsed.ok ? parsed.creds : null
 }
 
