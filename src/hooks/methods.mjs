@@ -108,8 +108,12 @@ function wechatMethod(options) {
       // 没有可驱动的浏览器就只能靠本地页（自己渲染二维码 + postMessage 回传）。
       // ORCATERM_LOGIN_MODE=capture 可强制走本地页：CDP 那条在某些环境下窗口里
       // 渲染不出二维码（2026-12-01 实测），本地页反而稳。
-      const forceCapture =
-        String(process.env.ORCATERM_LOGIN_MODE ?? "").trim().toLowerCase() === "capture"
+      const mode = String(process.env.ORCATERM_LOGIN_MODE ?? "").trim().toLowerCase()
+      // ORCATERM_LOGIN_MODE=console：整条委派给控制台会话链路（uin+skey，有效期数天）。
+      // 为什么挂在 oauth 这个方法上：magpie CLI 的 `login <provider> <method>` 只认
+      // type === "oauth" 的那一条，控制台方法本身是 auto，命令行喂不进去。
+      if (mode === "console") return qrMethod(options).authorize()
+      const forceCapture = mode === "capture"
       const browser = forceCapture ? null : pickBrowser(options)
       if (!browser) return captureAuthorize(options)
 

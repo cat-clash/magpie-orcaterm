@@ -1,3 +1,29 @@
+## 0.4.2 — 2026-12-01
+
+**`ORCATERM_LOGIN_MODE=console`：命令行也能切到控制台链路**
+
+问题：magpie CLI 的 `magpie plugin login <provider> <method>` **只认 `type === "oauth"` 的那一条**方法，
+而控制台会话方法是 `type: "auto"` —— 命令行根本喂不进去（`magpie: not an oauth method`），
+只能开 GUI 点。
+
+做法：`wechatMethod.authorize()` 里加一条委派 —— `ORCATERM_LOGIN_MODE=console` 时整条交给
+控制台链路（复用 `qrMethod.authorize()`，读 `uin`/`skey`，有效期数天）。用法：
+
+```powershell
+$env:ORCATERM_LOGIN_MODE = "console"
+magpie plugin login orcaterm oauth
+
+```
+
+另外记两条实测结论（都写进 README 了）：
+
+- **微信 OAuth 的 token 不能自助续期**：到期后调 `OAuthRefreshToken` 返回 `RATE_LIMITED`，
+  只能重扫码；有效期 2 小时。适合偶尔用、或对权限面敏感的场景。
+- **控制台 cookie 有效期数天**、无需续期，代价是权限面等同整个腾讯云控制台。日常用建议这条。
+
+验证：`node --test` 225/225、`check` 83/83；真机走网关 `POST /v1/chat/completions`
+→ **3 秒**返回 `{"content":"收到"}`（对比 OAuth 链路 13.7 秒）。
+
 ## 0.4.1 — 2026-12-01
 
 **微信 OAuth 链路彻底跑通：不再多换一次 JWT，账号只留一条**
