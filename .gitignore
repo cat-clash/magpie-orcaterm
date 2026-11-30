@@ -24,3 +24,6 @@ _check.log
 
 _login-*.txt
 _probe-*.mjs
+
+_qrpage.mjs
+qr-page*.png

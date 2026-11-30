@@ -1,3 +1,35 @@
+## 0.4.1 — 2026-12-01
+
+**微信 OAuth 链路彻底跑通：不再多换一次 JWT，账号只留一条**
+
+真机结论（三次扫码定位）：
+
+1. **扫码和 code 捕获一直是好的** —— 本地页 `postMessage` 与 CDP `Fetch.requestPaused` 两条路都拿到过 32 字符 code。
+2. **坏在「换 JWT」这一步**：微信 OAuth 的 `accessToken` **本身就是 Bearer**
+   （参考实现 ref-orcaterm 的 `bearerOf(auth)` 直接用它）。拿它去调 `OAuthIssueAccessToken`
+   只会得到 `VERIFY_USER_FAILED | OAUTH_SESSION_REQUIRED` —— 这就是为什么白扫了两遍码。
+3. 顺带修掉 `OAuthIssueAccessToken` 的 base：必须与签发 `ot_session` 同域（orcaterm.com）。
+
+宿主网络抖动（ECONNRESET）这轮补完：
+
+- `directRequest` 直连加 **3 秒预算**，超时即换宿主代理
+- 回退目标从 `directFetch`（会剥代理，DNS 就废了）改成 `globalThis.fetch`（DNS 交给代理解析）
+- `httpFetch` 整体最多 **3 轮**重试（直连优先 → 代理）；单次尝试在宿主里 30~70% 失败
+- 新增 `ORCATERM_LOGIN_MODE=capture`：强制走本地扫码页（CDP 那条在某些环境渲染不出二维码）
+
+上下文声明可调（回应「请求超出其 128K 上下文 · 已跳过」）：
+
+- `ORCATERM_CONTEXT_TOKENS` 统一覆盖声明值；`ORCATERM_TRIM_CHARS` 覆盖裁剪阈值
+- 128K 是参考实现共同声明的值，不是模型撑不住；上游服务端实测能吃约 120 万字符的请求体
+
+验证：
+
+- `node --test` 225/225、`node scripts/check.mjs` 83/83
+- OAuth 账号直连上游 HTTP 200（1029 字符 JWT，4.4s）
+- 走 magpie 网关真机：`POST /v1/chat/completions`、`model=orcaterm/deepseek-v4-flash`
+  → 13.7s 返回 `{"content":"收到"}`（`finish_reason=stop`，信封已剥离）
+- 账号库只剩一条：`OrcaTerm·微信`（`kind=oauth`，权限面仅 OrcaTerm，不含 CVM / 账单 / API 密钥）
+
 ## 0.4.0 — 2026-12-01
 
 **定位并修掉「宿主内偶发 5 秒 ECONNRESET」—— 移植 directnet 直连层**
