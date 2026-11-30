@@ -79,16 +79,14 @@ test("wechat.authorize() 只读一次登录配置就返回，描述符字段齐�
   }))
   const wechat = byId(methods({ browser: FAKE_BROWSER, fetchImpl }), "wechat")
   const out = await wechat.authorize()
-  try {
-    assert.equal(fetchImpl.calls.length, 1, "只需要读一次 /oauth/wechat/config")
-    assert.match(out.url, /^http:\/\/127\.0\.0\.1:\d+\/login$/, "本地扫码页（自带二维码）")
-    assert.equal(out.opened, false, "这个页面由宿主交给系统浏览器打开")
-    assert.equal(out.method, "auto")
-    assert.equal(typeof out.instructions, "string")
-    assert.equal(typeof out.callback, "function")
-  } finally {
-    out.__capture?.close()
-  }
+  // 有浏览器时走 CDP：直接开微信扫码页，宿主不要再开
+  assert.equal(fetchImpl.calls.length, 1, "只需要读一次 /oauth/wechat/config")
+  assert.match(out.url, /^https:\/\/open\.weixin\.qq\.com\/connect\/qrconnect\?/, "微信扫码页")
+  assert.match(out.url, /state=state-123/, "state 要带上（防串会话）")
+  assert.equal(out.opened, true, "窗口由插件自己开")
+  assert.equal(out.method, "auto")
+  assert.equal(typeof out.instructions, "string")
+  assert.equal(typeof out.callback, "function")
 })
 
 test("wechat 不需要 Chromium —— 本地页自己承载二维码（手机上也能用）", async () => {

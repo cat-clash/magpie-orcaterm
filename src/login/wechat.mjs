@@ -152,7 +152,11 @@ export function looksLikeAccessToken(s) {
  */
 export async function issueAccessToken({
   session,
-  base = OAUTH_BASE,
+  // ⚠ 必须与**签发 ot_session 的那个域名**一致：扫码走的是 orcaterm.com 的
+  //   /oauth/wechat/exchange，拿到的 __Secure-ot_session 是 orcaterm.com 域的 cookie。
+  //   发去 orcaterm.ai 会 `VERIFY_USER_FAILED | OAUTH_SESSION_REQUIRED`
+  //   （2026-12-01 实测，就是这一步让「扫码成功但换不出 JWT」）。
+  base = OAUTH_BASE_LEGACY,
   fetchImpl = httpFetch,
   timeoutMs = 20_000,
   now = Date.now,

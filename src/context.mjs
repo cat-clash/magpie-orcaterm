@@ -67,8 +67,35 @@ export const MAX_TOKENS_CAP = 8096
 
 // 有效上下文：约 20 万字符。超阈值不是裁到刚好 200k，而是**裁到 100k**
 // （一次裁到位，免得每个请求都触发一次裁剪）。
+/**
+ * 声明的上下文窗口（token）。默认用 SPEC 里的实测值（deepseek 128k / GLM 200k / Kimi·混元 256k）。
+ *
+ * ⚠ 为什么给一个覆盖开关：magpie 会按**这个声明值**拦请求 —— 会话历史超过就
+ *   「请求超出其 N K 上下文 · 已跳过」，表现出来像模型不可用。而上游服务端实测能吃
+ *   120 万字符（≈1M token 量级）的请求体，只是模型注意力在 ~20 万字符之后会漏读中间。
+ *   所以这是「保守声明」与「能塞多少」之间的取舍，交给用户用环境变量决定。
+ *
+ *   ORCATERM_CONTEXT_TOKENS=200000  → 所有模型统一声成 20 万 token
+ *   不设                            → 用每个模型自己的实测值（推荐）
+ */
+export const CONTEXT_OVERRIDE = (() => {
+  const n = Number(String(process.env.ORCATERM_CONTEXT_TOKENS ?? "").trim())
+  return Number.isFinite(n) && n >= 8_000 ? Math.floor(n) : 0
+})()
+
+/** 声明给宿主看的上下文（token）：有覆盖用覆盖，否则用该模型的实测值（纯函数，便于测试） */
+export function declaredContext(spec, override = CONTEXT_OVERRIDE) {
+  return override || spec?.context || 0
+}
+
+/** 裁剪阈值（字符）也可覆盖：ORCATERM_TRIM_CHARS。默认 20 万字符 —— 超过后模型开始漏读中间 */
+export const TRIM_OVERRIDE = (() => {
+  const n = Number(String(process.env.ORCATERM_TRIM_CHARS ?? "").trim())
+  return Number.isFinite(n) && n >= 20_000 ? Math.floor(n) : 0
+})()
+
 export const CONTEXT_CHARS_LIMIT = 200_000
-export const TRIM_THRESHOLD_CHARS = 200_000
+export const TRIM_THRESHOLD_CHARS = TRIM_OVERRIDE || 200_000
 export const TRIM_TARGET_CHARS = 100_000
 // 「最近 8 轮」= transcript 里最近 8 条消息（上游把历史压成一行一轮的纯文本，
 // 所以这里的「轮」就是一条消息，不是一问一答两条）
@@ -280,7 +307,7 @@ export function staticModels() {
       tool_call: false,
       reasoning: spec.thinking,
       // output 用上游硬上限：声明 32000 会让客户端以为可以要更多，实际会被夹到 8096
-      limit: { context: spec.context, output: MAX_TOKENS_CAP },
+      limit: { context: declaredContext(spec), output: MAX_TOKENS_CAP },
     }
   }
   return out
@@ -317,7 +344,7 @@ export function providerModels() {
         input: { text: true, image: vision, audio: false, video: false, pdf: false },
         output: { text: true },
       },
-      limit: { context: spec.context, output: MAX_TOKENS_CAP },
+      limit: { context: declaredContext(spec), output: MAX_TOKENS_CAP },
     }
   }
   return out

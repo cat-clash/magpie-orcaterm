@@ -263,3 +263,15 @@ test("package.json 的 magpie 元数据与源码一致", () => {
   assert.equal(Object.keys(PKG.magpie.options ?? {}).length, 0)
   assert.equal(modelSpecs().length, 9)
 })
+
+test("上下文声明：默认用每模型实测值，ORCATERM_CONTEXT_TOKENS 可统一覆盖", async () => {
+  const { declaredContext } = await import("../src/context.mjs")
+  assert.equal(declaredContext({ context: 128000 }, 0), 128000, "不覆盖时用模型自己的值")
+  assert.equal(declaredContext({ context: 128000 }, 200000), 200000, "覆盖优先")
+  assert.equal(declaredContext({}, 0), 0, "缺 context 时给 0，不要编")
+  // 三个家族的实测值必须与参考实现一致（ref-orcaterm/index.mjs 的 MODEL_SPECS）
+  const stat = staticModels()
+  assert.equal(stat["Deepseek-V4-Pro"].limit.context, 128000)
+  assert.equal(stat["GLM-5.3"].limit.context, 200000)
+  assert.equal(stat["Kimi-K3"].limit.context, 256000)
+})

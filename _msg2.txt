@@ -1,0 +1,23 @@
+fix(login): 微信 OAuth 链路彻底跑通 —— 不再多换一次 JWT，账号只留一条
+
+真机结论（2026-12-01，三次扫码定位）：
+- 扫码与 code 捕获一直是好的（本地页 postMessage 与 CDP 拦截两条路都拿到过 32 字符 code）
+- 坏在「换 JWT」这一步：微信 OAuth 的 accessToken **本身就是 Bearer**（参考实现
+  ref-orcaterm 的 bearerOf(auth) 直接用它），拿它去调 OAuthIssueAccessToken 只会得到
+  `VERIFY_USER_FAILED | OAUTH_SESSION_REQUIRED` —— 白扫两遍码就卡在这
+- 顺带修掉：`OAuthIssueAccessToken` 的 base 默认值改成与签发 ot_session 同域的 orcaterm.com
+
+宿主网络抖动（ECONNRESET）这轮也补完：
+- directRequest 直连加 3 秒预算，超时即换宿主代理
+- 回退目标从 directFetch（会剥代理，DNS 就废了）改成 globalThis.fetch（DNS 交给代理解析）
+- httpFetch 整体最多 3 轮重试（直连优先 → 代理），单次尝试在宿主里 30~70% 失败
+
+验证：
+- `node --test` 225/225、`node scripts/check.mjs` 83/83
+- OAuth 账号直连上游 HTTP 200（1029 字符 JWT，4.4s）
+- 走 magpie 网关真机：`POST /v1/chat/completions` model=orcaterm/deepseek-v4-flash
+  → 13.7s 返回 `{"content":"收到"}`（finish_reason=stop，信封已剥离）
+- 账号库只剩一条：`OrcaTerm·微信`（kind=oauth，权限面仅 OrcaTerm）
+
+另外：`ORCATERM_CONTEXT_TOKENS` / `ORCATERM_TRIM_CHARS` 两个开关进 README，
+回应「请求超出其 128K 上下文 · 已跳过」——那是按声明值拦的，不是模型撑不住。

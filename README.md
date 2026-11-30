@@ -1,6 +1,6 @@
 # 腾讯 OrcaTerm · magpie / OpenCode 供应商插件
 
-> `0.4.0` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
+> `0.4.1` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
 >
 > 本文档只描述**当前代码**的行为。版本变更历史见 [`CHANGELOG.md`](./CHANGELOG.md)，
 > 各家反代仓库的方案取舍见 [`INTEGRATION.md`](./INTEGRATION.md)。
@@ -219,6 +219,14 @@ magpie provider test orcaterm            # 出字验证
 | `ORCATERM_REFRESH_LEAD_MS` | 续期提前量：离过期还有多久就让宿主去换 JWT |
 | `ORCATERM_TRANSPORT` | `https`（默认）= `node:https` 直连；`fetch` = 退回全局 fetch + 临时剥代理变量 |
 | `ORCATERM_DIRECT_FETCH` | 只对 `ORCATERM_TRANSPORT=fetch` 生效：设 `0` 关掉"剥代理" |
+| `ORCATERM_CONTEXT_TOKENS` | 统一覆盖所有模型的**声明**上下文（token）。不设则用每模型实测值（deepseek 128k / GLM 200k / Kimi·混元 256k） |
+| `ORCATERM_LOGIN_MODE` | `capture` 强制本地扫码页（CDP 那条在某些环境下窗口里渲染不出二维码） |
+| `ORCATERM_TRIM_CHARS` | 插件自己的裁剪阈值（字符），默认 20 万。超过后模型会漏读中间，所以别把它当成"能塞更多" |
+
+> **关于「请求超出其 128K 上下文 · 已跳过」**：那是 magpie 按**声明值**拦的，不是模型撑不住。
+> 想在一个长会话里继续用，三条路：① 换窗口更大的模型（`Kimi-K3` 256k / `GLM-5.3` 200k）；
+> ② 新开会话；③ 设 `ORCATERM_CONTEXT_TOKENS=200000` 提高声明值（服务端实测能吃 ~120 万字符的请求体，
+> 代价是超过 ~20 万字符后模型开始漏读中间）。
 
 **为什么默认用 `node:https` 而不是 `fetch`**（这是实测出来的，不是偏好）：
 

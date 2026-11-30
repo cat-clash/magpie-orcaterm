@@ -43,9 +43,11 @@ import {
 import {
   LoginError,
   OAUTH_BASE,
+  OAUTH_BASE_LEGACY,
   SSO_LOGIN_URL,
   TERMINAL_URL,
   createQrCapturePage,
+  wechatQrUrl,
   exchangeWechatCode,
   issueAccessToken,
   startWechatLogin,
@@ -102,10 +104,106 @@ function wechatMethod(options) {
     id: "wechat",
     type: "oauth",
     label: "微信扫码登录（推荐 · 权限面仅 OrcaTerm，可自动续期）",
-    // 整条流程复用 captureAuthorize：它在本地起一个自带二维码的小页，
-    // 微信回跳的 code 由该页 postMessage 回来 —— 不需要浏览器注入，手机上也能用
-    authorize: () => captureAuthorize(options),
+    async authorize() {
+      // 没有可驱动的浏览器就只能靠本地页（自己渲染二维码 + postMessage 回传）。
+      // ORCATERM_LOGIN_MODE=capture 可强制走本地页：CDP 那条在某些环境下窗口里
+      // 渲染不出二维码（2026-12-01 实测），本地页反而稳。
+      const forceCapture =
+        String(process.env.ORCATERM_LOGIN_MODE ?? "").trim().toLowerCase() === "capture"
+      const browser = forceCapture ? null : pickBrowser(options)
+      if (!browser) return captureAuthorize(options)
+
+      // 默认走 CDP：直接开微信扫码页，在**请求出网之前**把回跳里的 code 截下来。
+      // 比 postMessage 那套少两层不确定（origin 校验、iframe 生命周期）。
+      const started = await startWechatLogin({ fetchImpl: options.fetchImpl, base: options.base })
+      return {
+        url: wechatQrUrl({
+          appid: started.appid,
+          redirectUri: started.redirectUri,
+          state: started.state,
+          scope: started.scope,
+        }),
+        opened: true, // 窗口我们自己开，宿主别再开一个
+        method: "auto",
+        instructions:
+          "1) 会弹出微信扫码页（独立窗口，不带你的书签/扩展）\n" +
+          "2) 用手机微信扫码并在手机上确认\n" +
+          "3) 扫完窗口自己关闭，回到这里即可",
+        async callback(_url, _input, signal) {
+          return wechatScanCdp(started, options, signal)
+        },
+      }
+    },
   }
+}
+
+/**
+ * CDP 版微信扫码：开窗口 → 拦 `oauth/wechat` 回跳 → code 换 ot_session → 换 JWT。
+ *
+ * 为什么在 `Fetch.requestPaused` 拦：微信的 code 只能用一次，
+ * 让浏览器把回跳真发出去，code 就被消费了，我们只能拿到一个失败页。
+ */
+async function wechatScanCdp(started, options, signal) {
+  const browser = pickBrowser(options)
+  if (!browser) throw new LoginError("NO_BROWSER", "没有可用的 Chromium 浏览器（Edge / Chrome）。")
+  const timeoutMs = options.scanTimeoutMs ?? DEFAULT_SCAN_TIMEOUT_MS
+  const qr = wechatQrUrl({
+    appid: started.appid,
+    redirectUri: started.redirectUri,
+    state: started.state,
+    scope: started.scope,
+  })
+
+  return withBrowserSession({ browser, url: qr, profile: profileDir(), signal }, async (session) => {
+    let found = null
+    const off = session.on("Fetch.requestPaused", (params) => {
+      const u = String(params?.request?.url ?? "")
+      const code = /[?&]code=([^&#]+)/.exec(u)?.[1]
+      if (code && !found) {
+        const state = /[?&]state=([^&#]+)/.exec(u)?.[1] ?? started.state
+        found = { code: decodeURIComponent(code), state: decodeURIComponent(state) }
+      }
+      session.call("Fetch.continueRequest", { requestId: params.requestId }).catch(() => {})
+    })
+    await session.call("Fetch.enable", { patterns: [{ urlPattern: "*oauth/wechat*" }, { urlPattern: "*wechat*bridge*" }] }).catch(() => {})
+
+    try {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        if (signal?.aborted) throw new LoginError("ABORTED", "已取消登录。")
+        if (found) break
+        // 兜底：有些路径直接把 ot_session 落 cookie，不给看 URL
+        const sessionValue = pickSessionValue(await session.cookies().catch(() => []))
+        if (sessionValue) return await oauthFromSession(sessionValue, options, null)
+        if (!(await session.alive())) {
+          throw new LoginError("BROWSER_CLOSED", "浏览器窗口被关掉了，登录没完成。请重新点一次登录。")
+        }
+        await sleep(POLL_MS, signal)
+      }
+    } finally {
+      off()
+    }
+
+    if (!found) {
+      throw new LoginError(
+        "SCAN_TIMEOUT",
+        `等了 ${Math.round(timeoutMs / 1000)} 秒没读到微信回跳。\n` +
+          "请确认：① 扫的是弹出窗口里那张码；② 扫完在手机上点了确认；③ 窗口没被关掉。",
+      )
+    }
+    const r = await exchangeWechatCode({ code: found.code, state: found.state, fetchImpl: options.fetchImpl, base: options.base })
+    // ⚠ 微信 OAuth 拿到的 accessToken **本身就是 Bearer**（参考实现 bearerOf(auth) 直接用它）。
+    //   别再换 OAuthIssueAccessToken —— 那个接口只认 __Secure-ot_session cookie 链路，
+    //   拿 OAuth token 去换会得到 `VERIFY_USER_FAILED | OAUTH_SESSION_REQUIRED`
+    //   （2026-12-01 实测两次，白扫两遍码）。
+    return oauthCreds({
+      accessToken: r.accessToken,
+      session: r.accessToken,
+      expiresAt: r.expiresAt,
+      userId: r.userId,
+      nickname: r.nickname,
+    })
+  })
 }
 
 // ── 1. 控制台扫码（扫腾讯云的码 → uin/skey，权限面更大，兜底用） ───────────
@@ -415,21 +513,14 @@ async function captureAuthorize(options) {
     async callback() {
       try {
         const { code, state } = await cap.wait
-        // ① code → ot_session（2 小时）
+        // code → token。**微信 OAuth 的 accessToken 本身就是 Bearer**，不需要再换 JWT
+        // （换 JWT 是给 __Secure-ot_session cookie 链路用的接口，拿 OAuth token 去换会失败）。
         const r = await exchangeWechatCode({ code, state, fetchImpl: options.fetchImpl, base: options.base })
-        // ② ⚠ ot_session 不能直接当 Bearer 打 /assistant/chat（实测回 NEED_UIN_AND_SKEY），
-        //    必须先换 JWT。这一步以前漏了，所以「扫完码登录成功但一请求就 401」。
-        const issued = await issueAccessToken({
-          session: r.accessToken,
-          fetchImpl: options.fetchImpl,
-          base: options.base,
-        })
-        // access 放 JWT（loader 直接 Authorization: Bearer），refresh 放 ot_session（续期用）
         return oauthCreds({
-          accessToken: issued.accessToken,
+          accessToken: r.accessToken,
           session: r.accessToken,
-          expiresAt: issued.expiresAt || r.expiresAt,
-          userId: r.userId || issued.userId,
+          expiresAt: r.expiresAt,
+          userId: r.userId,
           nickname: r.nickname,
         })
       } finally {
@@ -518,7 +609,7 @@ async function oauthFromSession(sessionValue, options, fallbackConsole) {
   try {
     const issued = await issueAccessToken({
       session: sessionValue,
-      base: options.base ?? OAUTH_BASE,
+      base: options.base ?? OAUTH_BASE_LEGACY,
       fetchImpl: options.fetchImpl,
     })
     return oauthCreds({

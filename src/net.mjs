@@ -445,22 +445,45 @@ export async function httpFetch(input, init = {}) {
   if (directTransport() === "fetch") return directFetch(input, init)
   const url = typeof input === "string" ? input : input?.url ?? String(input)
   const method = String(init?.method ?? input?.method ?? "GET").toUpperCase()
-  try {
-    return await directRequest(method, url, {
-      headers: init?.headers,
-      body: init?.body ?? null,
-      signal: init?.signal,
-    })
-  } catch (err) {
-    // ⚠ 2026-12-01 实测：magpie 宿主进程里 `node:https` 直连会 `getaddrinfo ENOTFOUND`
-    //   （本地 DNS 在这个宿主进程里解析不出来），而同一份代码在进程外直连正常。
-    //   反过来，走 fetch 时 DNS 由代理远端解析，能通但在代理抽风时 5 秒 ECONNRESET。
-    //   两条都不完美 —— 所以：**直连优先，DNS 失败就回退代理**。
-    if (isDnsError(err)) return directFetch(input, init)
-    throw err
-  }
-}
 
+  // 两条链路互为兜底，并且都重试：
+  //   · 直连：30 秒内没结果就放弃（宿主里常见「不报错也不返回」）
+  //   · 代理：宿主进程里 DNS 只有代理能解析，但代理本身会抽风（ECONNRESET）
+  // 实测（2026-12-01）：单次尝试在宿主里 30~70% 失败，重试 3 轮后基本都过。
+  let lastErr = null
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError")
+
+    const budget = new AbortController()
+    const timer = setTimeout(() => budget.abort(), 3000)
+    timer.unref?.()
+    const signal =
+      init?.signal && typeof AbortSignal.any === "function"
+        ? AbortSignal.any([init.signal, budget.signal])
+        : init?.signal
+    try {
+      return await directRequest(method, url, {
+        headers: init?.headers,
+        body: init?.body ?? null,
+        signal,
+      })
+    } catch (err) {
+      lastErr = err
+    } finally {
+      clearTimeout(timer)
+    }
+
+    // 直连不成（超预算 / DNS 解析不了）→ 交给宿主代理
+    try {
+      return await globalThis.fetch(input, init)
+    } catch (err) {
+      lastErr = err
+      if (init?.signal?.aborted) throw err
+    }
+    await new Promise((r) => setTimeout(r, 300 * attempt))
+  }
+  throw lastErr ?? new Error("httpFetch: 所有链路都失败了")
+}
 /** 只在「解析不出域名」时回退：连接被重置/超时交给上层重试逻辑，不要静默换链路 */
 function isDnsError(err) {
   const code = String(err?.code ?? "")
