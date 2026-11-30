@@ -1,6 +1,6 @@
 # 腾讯 OrcaTerm · magpie / OpenCode 供应商插件
 
-> `0.2.0` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
+> `0.3.0` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
 >
 > 本文档只描述**当前代码**的行为。版本变更历史见 [`CHANGELOG.md`](./CHANGELOG.md)，
 > 各家反代仓库的方案取舍见 [`INTEGRATION.md`](./INTEGRATION.md)。
@@ -58,7 +58,7 @@
 
 ---
 
-## 3. 安装与登录（三种方式）
+## 3. 安装与登录（四种方式，默认走最安全的那条）
 
 ```bash
 magpie plugin add ./magpie-orcaterm      # 本地路径安装
@@ -71,13 +71,14 @@ magpie provider test orcaterm            # 出字验证
 > 所以 `plugin add` 之后立刻 `provider on` 会报 `no provider "orcaterm"` —— 这不是插件坏了，
 > 是还没登录。先 `plugin login`，再把开关打开。
 
-三种登录方式（`src/hooks/methods.mjs`）：
+四种登录方式（`src/hooks/methods.mjs`，按推荐顺序）：
 
 | 方式 | 需要什么 | 说明 |
 |---|---|---|
-| 微信扫码 | 手机上的微信 | 打开授权页，扫码后回调自动回填。**推荐**，拿到的凭据权限面仅 OrcaTerm |
-| 粘贴控制台 cookie | 浏览器里已登录腾讯云控制台 | 在控制台任意页面执行 `copy(document.cookie)`，把 `uin=…; skey=…` 粘回输入框 |
-| 从本机浏览器导入 | 本机装了 Chrome / Edge 且登录过 | 起一个隔离 profile 的浏览器读 cookie（日常浏览器的 cookie 是 App-Bound 加密，读不出） |
+| **微信扫码**（`oauth`，默认） | 手机上的微信 | 插件起一个本地小页（自带二维码）→ 扫码 → code 换 `ot_session` → 再换 JWT。**权限面仅 OrcaTerm**，2 小时自动续期。不需要 Chromium |
+| 粘贴 cookie（`code`） | 任一已登录的浏览器 | 两种都能粘：`uin=…; skey=…`（控制台会话，权限面大）或 `__Secure-ot_session=…`（新一代，权限面小） |
+| 从控制台会话导入（`auto`） | 本机装了 Chrome / Edge | 起一个隔离 profile 的浏览器，让你在里面扫腾讯云的码，然后读 `uin`/`skey`。**权限面是整个腾讯云控制台**，仅在前两条走不通时用 |
+| 从本机浏览器导入（`auto`） | 本机浏览器里已登录过 | 读隔离 profile 里已有的登录态，不需要再扫（日常浏览器的 cookie 是 App-Bound 加密，读不出） |
 
 登录成功后：
 

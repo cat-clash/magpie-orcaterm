@@ -383,6 +383,22 @@ class CdpClient {
         } catch {
           return
         }
+        // 事件帧（没有 id，但有 method）：分发给 on() 注册的处理器。
+        // 微信回跳的 code 就是靠 Fetch.requestPaused 这样拿到的 —— 请求还没出网就被拦下，
+        // code 不会被浏览器消费掉。
+        if (!msg?.id && msg?.method) {
+          const handlers = this.handlers?.get(msg.method)
+          if (handlers) {
+            for (const h of handlers) {
+              try {
+                h(msg.params, msg.sessionId)
+              } catch {
+                /* 处理器自己抛错不该打断连接 */
+              }
+            }
+          }
+          return
+        }
         if (!msg?.id) return
         const slot = this.pending.get(msg.id)
         if (!slot) return
@@ -403,8 +419,7 @@ class CdpClient {
    * @param {Record<string, unknown>} [params]
    * @param {string} [sessionId]
    */
-  call(method, params = {}, sessionId) {
-    if (this.closed) return Promise.reject(new CdpError("CLOSED", "调试连接已关闭。"))
+  call(method, params = {}, sessionId) {    if (this.closed) return Promise.reject(new CdpError("CLOSED", "调试连接已关闭。"))
     const id = this.nextId++
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject })
@@ -431,6 +446,25 @@ class CdpClient {
       /* ignore */
     }
     this.closed = true
+  }
+
+  /**
+   * 订阅 CDP 事件（`Fetch.requestPaused` / `Network.*` 这类没有 id 的帧）。
+   *
+   * ⚠ 返回取消订阅函数：登录流程结束后必须调用，否则事件会一直往已关闭的会话里塞。
+   *
+   * @param {string} method
+   * @param {(params: any, sessionId?: string) => void} handler
+   * @returns {() => void}
+   */
+  on(method, handler) {
+    if (!this.handlers) this.handlers = new Map()
+    const key = String(method)
+    if (!this.handlers.has(key)) this.handlers.set(key, new Set())
+    this.handlers.get(key).add(handler)
+    return () => {
+      this.handlers?.get(key)?.delete(handler)
+    }
   }
 }
 
@@ -570,6 +604,8 @@ export async function openBrowserSession({
     port: debugPort,
     child,
     call,
+    /** 订阅 CDP 事件（透传 client.on，返回取消订阅函数） */
+    on: (method, handler) => client.on(method, handler),
     /**
      * 读**当前浏览器上下文里所有** cookie。
      *

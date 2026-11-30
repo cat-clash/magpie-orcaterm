@@ -40,16 +40,20 @@ const byId = (list, id) => list.find((m) => m.id === id)
 
 // ── 形状 ─────────────────────────────────────────────────────────────────
 
-test("methods() 返回三条方法，类型分别 oauth / code / auto", () => {
+test("methods() 返回四条方法：唯一 oauth 是微信登录，控制台导入降为 auto", () => {
   const list = methods({ browser: FAKE_BROWSER })
   assert.ok(Array.isArray(list))
-  assert.ok(list.length >= 3)
-  const ids = list.map((m) => m.id)
-  assert.ok(ids.includes("qr"), "缺微信扫码")
-  assert.ok(ids.includes("cookie"), "缺粘贴 cookie")
-  assert.ok(ids.includes("import"), "缺 CDP 导入")
-  assert.equal(byId(list, "qr").type, "oauth")
+  assert.equal(list.length, 4)
+  assert.deepEqual(
+    list.map((m) => m.id),
+    ["wechat", "cookie", "console", "import"],
+    "顺序 = 推荐顺序",
+  )
+  const oauth = list.filter((m) => m.type === "oauth")
+  assert.equal(oauth.length, 1, "宿主/CLI 的 login <provider> oauth 必须只有一条候选")
+  assert.equal(oauth[0].id, "wechat", "oauth 应该是权限面最小的微信链路")
   assert.equal(byId(list, "cookie").type, "code")
+  assert.equal(byId(list, "console").type, "auto")
   assert.equal(byId(list, "import").type, "auto")
 })
 
@@ -61,36 +65,9 @@ test("每项都有非空 label 与 authorize 函数", () => {
   }
 })
 
-// ── 1. 微信扫码（扫腾讯云的码） ──────────────────────────────────────────
+// ── 0. 微信登录（OrcaTerm 自己的 OAuth → ot_session → JWT） ─────────────────
 
-test("qr.authorize() 立刻返回，且描述符字段齐全", async () => {
-  const fetchImpl = fakeFetch(() => {
-    throw new Error("authorize 不该发网络请求")
-  })
-  const qr = byId(methods({ browser: FAKE_BROWSER, fetchImpl }), "qr")
-  const t0 = Date.now()
-  const out = await qr.authorize()
-  const elapsed = Date.now() - t0
-
-  assert.ok(elapsed < 500, `authorize 必须立刻返回，实际 ${elapsed}ms`)
-  assert.equal(fetchImpl.calls.length, 0, "authorize 里不许做网络重活")
-  assert.equal(typeof out.url, "string")
-  assert.equal(out.opened, true, "opened:true 才不会被宿主再开一个默认浏览器")
-  assert.equal(out.method, "auto")
-  assert.equal(typeof out.instructions, "string")
-  assert.equal(typeof out.callback, "function")
-})
-
-test("qr 的授权页是**腾讯云**登录页（扫 OrcaTerm 自己的码拿不到 AI 接口认的凭据）", async () => {
-  const qr = byId(methods({ browser: FAKE_BROWSER }), "qr")
-  const out = await qr.authorize()
-  assert.match(out.url, /cloud\.tencent\.com\/login/)
-  assert.ok(!/orcaterm\.com\/oauth/.test(out.url), "不能引导用户去扫 OrcaTerm 自己的码")
-  assert.match(out.instructions, /微信/)
-  assert.match(out.instructions, /腾讯云/)
-})
-
-test("qr 在没有 Chromium 时退到本地扫码页（opened:false，让宿主去开）", async () => {
+test("wechat.authorize() 只读一次登录配置就返回，描述符字段齐全", async () => {
   const fetchImpl = fakeFetch(() => ({
     code: 0,
     data: {
@@ -100,17 +77,59 @@ test("qr 在没有 Chromium 时退到本地扫码页（opened:false，让宿主�
       scope: "snsapi_login",
     },
   }))
-  // browser: null 表示「假装没有浏览器」
-  const qr = byId(methods({ browser: null, fetchImpl }), "qr")
-  const out = await qr.authorize()
+  const wechat = byId(methods({ browser: FAKE_BROWSER, fetchImpl }), "wechat")
+  const out = await wechat.authorize()
   try {
-    assert.match(out.url, /^http:\/\/127\.0\.0\.1:\d+\/login$/)
-    assert.equal(out.opened, false, "这个页面要由宿主交给系统浏览器打开")
+    assert.equal(fetchImpl.calls.length, 1, "只需要读一次 /oauth/wechat/config")
+    assert.match(out.url, /^http:\/\/127\.0\.0\.1:\d+\/login$/, "本地扫码页（自带二维码）")
+    assert.equal(out.opened, false, "这个页面由宿主交给系统浏览器打开")
+    assert.equal(out.method, "auto")
+    assert.equal(typeof out.instructions, "string")
     assert.equal(typeof out.callback, "function")
-    assert.equal(fetchImpl.calls.length, 1, "只需要读一次微信登录配置")
   } finally {
     out.__capture?.close()
   }
+})
+
+test("wechat 不需要 Chromium —— 本地页自己承载二维码（手机上也能用）", async () => {
+  const fetchImpl = fakeFetch(() => ({
+    code: 0,
+    data: {
+      appid: "wx-test-appid",
+      redirect_uri: "https://orcaterm.com/oauth/wechat/bridge",
+      state: "state-123",
+      scope: "snsapi_login",
+    },
+  }))
+  const out = await byId(methods({ browser: null, fetchImpl }), "wechat").authorize()
+  try {
+    assert.equal(out.opened, false)
+    assert.match(out.url, /127\.0\.0\.1/)
+  } finally {
+    out.__capture?.close()
+  }
+})
+
+// ── 1. 控制台会话导入（扫腾讯云的码 → uin/skey，权限面更大） ────────────────
+
+test("console 的授权页是**腾讯云**登录页（控制台会话只在那里签发）", async () => {
+  const out = await byId(methods({ browser: FAKE_BROWSER }), "console").authorize()
+  assert.match(out.url, /cloud\.tencent\.com\/login/)
+  assert.equal(out.opened, true, "窗口由插件自己开，宿主不要再开一个")
+  assert.match(out.instructions, /微信/)
+  assert.match(out.instructions, /腾讯云/)
+})
+
+test("console 没有 Chromium 时抛可操作错误，并指向微信扫码那条", async () => {
+  const console_ = byId(methods({ browser: null }), "console")
+  await assert.rejects(
+    () => console_.authorize(),
+    (err) => {
+      assert.equal(err.code, "NO_BROWSER")
+      assert.match(String(err.message), /微信扫码/)
+      return true
+    },
+  )
 })
 
 // ── 2. 粘贴 Cookie ───────────────────────────────────────────────────────

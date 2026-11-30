@@ -88,21 +88,44 @@ const SESSION_NAMES = new Set(SESSION_COOKIE_ALIASES.map((n) => n.toLowerCase())
  * @returns {Array<{ id: string, type: string, label: string, authorize: (inputs?: unknown) => Promise<object> }>}
  */
 export function methods(options = {}) {
-  return [qrMethod(options), cookieMethod(options), importMethod(options)]
+  // 顺序 = 推荐顺序：微信 OAuth（权限面最小）→ 手贴 cookie → 控制台扫码导入 → 本机浏览器导入
+  return [wechatMethod(options), cookieMethod(options), qrMethod(options), importMethod(options)]
 }
 
-// ── 1. 微信扫码（扫腾讯云的码 → __Secure-ot_session → JWT） ────────────────
+// ── 0. OrcaTerm 自己的微信 OAuth（新一代链路，推荐） ───────────────────────
+//
+// 与下面 QR 方法（扫腾讯云的码拿控制台会话）不是一条路：
+//   · 这条只对 OrcaTerm 生效，**不含** CVM / 账单 / API 密钥权限
+//   · 产物是 ot_session（2 小时）→ 再换 JWT，可自动续期，不用重扫
+function wechatMethod(options) {
+  return {
+    id: "wechat",
+    type: "oauth",
+    label: "微信扫码登录（推荐 · 权限面仅 OrcaTerm，可自动续期）",
+    // 整条流程复用 captureAuthorize：它在本地起一个自带二维码的小页，
+    // 微信回跳的 code 由该页 postMessage 回来 —— 不需要浏览器注入，手机上也能用
+    authorize: () => captureAuthorize(options),
+  }
+}
+
+// ── 1. 控制台扫码（扫腾讯云的码 → uin/skey，权限面更大，兜底用） ───────────
 
 function qrMethod(options) {
   return {
     // `id` 不参与宿主契约，只给测试/日志定位用
-    id: "qr",
-    type: "oauth",
-    label: "微信扫码登录（推荐 · 扫腾讯云的码）",
+    id: "console",
+    // 不再是 `oauth`：宿主/CLI 的 `login <provider> oauth` 应该落到上面那条更安全的链路
+    type: "auto",
+    label: "从控制台会话导入（扫腾讯云的码，权限面是整个腾讯云控制台）",
     async authorize() {
       const browser = pickBrowser(options)
-      // 没有 Chromium 可驱动时走兜底：OrcaTerm 自己的扫码页（本地捕获，不需要浏览器注入）
-      if (!browser || options.mode === "capture") return captureAuthorize(options)
+      if (!browser) {
+        throw new LoginError(
+          "NO_BROWSER",
+          "这条要驱动一个 Chromium 浏览器（Edge / Chrome）去读控制台会话。\n" +
+            "没有的话改用「微信扫码登录」—— 那条不需要浏览器。",
+        )
+      }
 
       return {
         // 授权页只作展示：真正的窗口我们在 callback 里用独立 profile 打开
@@ -392,12 +415,21 @@ async function captureAuthorize(options) {
     async callback() {
       try {
         const { code, state } = await cap.wait
+        // ① code → ot_session（2 小时）
         const r = await exchangeWechatCode({ code, state, fetchImpl: options.fetchImpl, base: options.base })
+        // ② ⚠ ot_session 不能直接当 Bearer 打 /assistant/chat（实测回 NEED_UIN_AND_SKEY），
+        //    必须先换 JWT。这一步以前漏了，所以「扫完码登录成功但一请求就 401」。
+        const issued = await issueAccessToken({
+          session: r.accessToken,
+          fetchImpl: options.fetchImpl,
+          base: options.base,
+        })
+        // access 放 JWT（loader 直接 Authorization: Bearer），refresh 放 ot_session（续期用）
         return oauthCreds({
-          accessToken: r.accessToken,
-          session: "",
-          expiresAt: r.expiresAt,
-          userId: r.userId,
+          accessToken: issued.accessToken,
+          session: r.accessToken,
+          expiresAt: issued.expiresAt || r.expiresAt,
+          userId: r.userId || issued.userId,
           nickname: r.nickname,
         })
       } finally {

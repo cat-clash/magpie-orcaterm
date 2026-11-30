@@ -1,3 +1,21 @@
+## 0.3.0 — 2026-12-01
+
+**微信 OAuth 链路真正打通（权限面仅 OrcaTerm）**
+
+- 之前 `captureAuthorize` 把 `exchangeWechatCode` 拿到的 **ot_session 直接当 access** 存进 creds，
+  而 loader 会把它当 `Authorization: Bearer` 打 `/assistant/chat` —— 上游不认（`NEED_UIN_AND_SKEY`），
+  所以那条链路一直是「扫完码说登录成功、一请求就 401」。
+- 现在补上缺的那一步：`ot_session` → `POST /cgi/api?action=OAuthIssueAccessToken` → **JWT**，
+  `access` 放 JWT、`refresh` 放 ot_session（续期就是再换一次，不用重扫）。
+- oauth 链路的请求头补 `x-product: orcaterm`（ref-dsh-proxy 的配方）。
+- 方法顺序改为推荐序：`wechat`(oauth) → `cookie`(code) → `console`(auto) → `import`(auto)；
+  控制台扫码从 `oauth` 降为 `auto`，并且**没有 Chromium 时明确报错并指向微信那条**，
+  不再偷偷换成别的链路。
+
+验证：`node --test` 224/224、`node scripts/check.mjs` 83/83；
+真机 `GET https://orcaterm.com/oauth/wechat/config` 返回 `appid=wx56e519… state=ea357f73… redirect=/oauth/wechat/bridge`（协议通）。
+扫码那一步需要人工，命令：`magpie plugin login orcaterm oauth`。
+
 ## 0.2.0 — 2026-12-01
 
 **图片输入 + 上游动作信封剥离（真机验证通过）**
