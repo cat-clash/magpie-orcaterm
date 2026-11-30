@@ -50,6 +50,7 @@
 //   所以不能「哪个字段有就用哪个」。
 
 import { createHash, randomUUID } from "node:crypto"
+import { appendFileSync } from "node:fs"
 
 import {
   BASE_V1,
@@ -66,6 +67,7 @@ import { toUpstreamBody, trimTranscript } from "../body.mjs"
 import { collectCompletion, translateSse } from "../wire.mjs"
 import { classifyUpstream, isAuthFailure, isRateLimit, redactUrl, toOpenAiError } from "../errors.mjs"
 import { createPacer } from "../pacing.mjs"
+import { csrfCode } from "../login/cookie.mjs"
 
 // ── 上游常量（只在这里改）────────────────────────────────────────────
 const UPSTREAM_ORIGIN = "https://orcaterm.cloud.tencent.com"
@@ -706,20 +708,61 @@ async function handleChat(args, creds, state) {
 
   const signal = state.signal ?? body.signal
   let res
-  try {
-    res = await fetch(CHAT_URL, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(upstream),
-      signal,
-    })
-  } catch (err) {
-    if (signal?.aborted || err?.name === "AbortError") {
-      return errorResponse(499, "客户端已取消这次请求。", { code: "client_closed" })
+  // cookie 链路必须带 skey 派生的 csrfCode（ref-orcaterm 的配方）；oauth 链路没有 skey，留空
+  const chatUrl = CHAT_URL.replace(
+    /csrfCode=[^&]*/,
+    `csrfCode=${cred.kind === "cookie" ? csrfCode(cred.skey) : ""}`,
+  )
+  // ⚠ 连接级错误重试一次。实测（2026-11-30）：同一份凭据、同一个请求体，
+  //   直连连打 10 次全 200；但 magpie 里 `provider test` 会间歇报
+  //   `ECONNRESET: The socket connection was closed unexpectedly`。
+  //   这类错误发生在**上游还没吐任何字节**之前，重试一次是安全且幂等的
+  //   （不是在重放一次已经产生计费/副作用的对话）。
+  //   只重试网络层错误，不重试 HTTP 状态码 —— 429/401 必须原样交给宿主分流。
+  const RETRYABLE = /ECONNRESET|ECONNREFUSED|EPIPE|UND_ERR_SOCKET|socket connection was closed|fetch failed/i
+  const debugLog = (line) => {
+    const f = process.env.ORCATERM_DEBUG_FILE
+    if (!f) return
+    try {
+      appendFileSync(f, `[${new Date().toISOString()}] ${line}\n`)
+    } catch { /* 调试日志失败不影响业务 */ }
+  }
+  for (let attempt = 1; ; attempt++) {
+    try {
+      if (process.env.ORCATERM_DEBUG_FILE) {
+        debugLog(
+          `fetch attempt=${attempt} url=${chatUrl.split("?")[0]} bodyBytes=${JSON.stringify(upstream).length} ` +
+            `stream=${JSON.stringify(upstream).includes('"stream":true')} ` +
+            `headers=${Object.keys(headers).join(",")} cookieLen=${String(headers.cookie ?? "").length} ` +
+            `signalAborted=${Boolean(signal?.aborted)}`,
+        )
+      }
+      res = await fetch(chatUrl, {
+        method: "POST",
+        // ⚠ 显式不复用连接：实测「首次成功、之后每次 ECONNRESET」是典型的
+        //   连接池里留着半死连接（上一次流式响应结束后，socket 已被上游收走，
+        //   Bun 的池子还当它是活的，下一次写进去就重置）。
+        //   本插件的频率上限是 10 次/分钟，每次多一次握手（~200–400ms）完全可以接受，
+        //   换掉一整类"偶发但致命"的 reset。
+        headers: { ...headers, connection: "close" },
+        body: JSON.stringify(upstream),
+        signal,
+      })
+      break
+    } catch (err) {
+      if (signal?.aborted || err?.name === "AbortError") {
+        return errorResponse(499, "客户端已取消这次请求。", { code: "client_closed" })
+      }
+      debugLog(`fetch threw attempt=${attempt} name=${err?.name} msg=${String(err?.message ?? err).slice(0, 300)}`)
+      if (attempt < 3 && RETRYABLE.test(String(err?.message ?? err))) {
+        // 参考 dsh-proxy 的退避（600 * 2^attempt）；幅度更小，因为这类 reset 是「当前连接作废」
+        await new Promise((r) => setTimeout(r, Math.min(1500, 250 * 2 ** (attempt - 1))))
+        continue
+      }
+      return errorResponse(502, redactUrl(`连接 OrcaTerm 失败（attempt=${attempt}/3 · build=r3）：${err?.message ?? err}`), {
+        code: "upstream_unreachable",
+      })
     }
-    return errorResponse(502, redactUrl(`连接 OrcaTerm 失败：${err?.message ?? err}`), {
-      code: "upstream_unreachable",
-    })
   }
 
   if (!res || typeof res !== "object") {

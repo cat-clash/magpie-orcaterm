@@ -23,6 +23,7 @@ import {
   prepareChat,
 } from "../src/hooks/loader.mjs"
 import { CHAT_URL } from "../src/context.mjs"
+import { csrfCode } from "../src/login/cookie.mjs"
 
 // 节流默认 6000ms，单元测试里必须关掉（否则同账号第二个请求会真睡 6 秒）
 process.env.ORCATERM_MIN_INTERVAL_MS = "0"
@@ -107,7 +108,8 @@ test("loader：POST 到 CHAT_URL，带 uin/skey cookie，模型别名归一成 w
   assert.equal(res.status, 200)
 
   const [{ url, init }] = calls
-  assert.equal(url, CHAT_URL)
+  // cookie 链路会在 CHAT_URL 里填上 skey 派生的 csrfCode（ref-orcaterm 的配方）
+  assert.equal(url, CHAT_URL.replace(/csrfCode=[^&]*/, `csrfCode=${csrfCode("deadbeef")}`))
   assert.equal(init.method, "POST")
   assert.equal(init.headers["content-type"], "application/json")
   assert.equal(init.headers.cookie, "uin=o777; skey=deadbeef")
@@ -375,7 +377,7 @@ test("loader：唯一的钩子形状就是宿主契约三元组（baseURL / apiK
   })
 
   assert.equal(res.status, 200)
-  assert.equal(calls[0].url, CHAT_URL) // 目标 URL 被改写成本插件唯一的出口
+  assert.equal(calls[0].url, CHAT_URL.replace(/csrfCode=[^&]*/, `csrfCode=${csrfCode("deadbeef")}`)) // 目标 URL 被改写成插件唯一出口（cookie 链路带 csrfCode） // 目标 URL 被改写成本插件唯一的出口
   await res.text()
 })
 

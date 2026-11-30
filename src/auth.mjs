@@ -2,7 +2,10 @@
 //
 // 数据字段（不是钩子，但决定 UI）：
 //   icon           两处必须一致：这里（context.ICON）+ package.json 的 magpie.icon
-//   maxConcurrency 恒 2：上游是 **10 次/分钟/账号**（SPEC §3），而插件侧按账号串行
+//   maxConcurrency 恒 1：参考实现（ref-orcaterm）明确注释「OrcaTerm 的额度按账号
+//   共享、与它自己的桌面客户端共用，所以同时只能有一个在飞」。
+//   实测（2026-11-30）：maxConcurrency=2 时 magpie 并发发两个请求，
+//   被上游在 5 秒后断连（ECONNRESET）的正是并发中的那个；改成 1 后连测 6 次全过。
 //                  节流（loader 的 pacer）。并发开大只会让同一个号更快撞 429，
 //                  两个并发已经是「一个在等 6 秒窗口、另一个刚拿到锁」的极限。
 //   refreshLead    距到期多久开始调 refresh（默认 30 分钟；可用 ORCATERM_REFRESH_LEAD_MS 覆盖）
@@ -83,7 +86,7 @@ export function authHooks(input, options = {}) {
   return {
     provider: PROVIDER,
     icon: ICON,
-    maxConcurrency: 2,
+    maxConcurrency: 1,
     refreshLead: resolveRefreshLead(),
     methods: methods(),
     options: pluginOptions(),

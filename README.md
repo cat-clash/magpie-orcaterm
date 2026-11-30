@@ -1,6 +1,6 @@
 # 腾讯 OrcaTerm · magpie / OpenCode 供应商插件
 
-> `0.1.1` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
+> `0.1.2` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
 >
 > 本文档只描述**当前代码**的行为。版本变更历史见 [`CHANGELOG.md`](./CHANGELOG.md)，
 > 各家反代仓库的方案取舍见 [`INTEGRATION.md`](./INTEGRATION.md)。
@@ -215,6 +215,10 @@ magpie provider test orcaterm            # 出字验证
 | `ORCATERM_TOOLS_BRIDGE` | 工具桥档位：`off` / `safe`（默认）/ `all`。`all` 的语义见第 9 节第 2 条 |
 | `ORCATERM_MIN_INTERVAL_MS` | 覆盖同账号最小间隔（排查限流时用，调小等于主动撞 429） |
 | `ORCATERM_REFRESH_LEAD_MS` | 续期提前量：离过期还有多久就让宿主去换 JWT |
+
+排查用的调试变量（不影响业务）：`ORCATERM_DEBUG_FILE=<路径>` 会把每次上游请求的
+URL / 头名 / 重试次数追加写进该文件，用于定位「间歇性连接被重置」这类只有宿主环境
+能复现的问题。
 
 ---
 
