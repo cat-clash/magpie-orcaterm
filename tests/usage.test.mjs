@@ -6,15 +6,19 @@
 //   3. 未登录 / 网络失败 / 凭据被拒 / 没这条 feature → 一律空数组，**不抛、不编数字**
 
 import { afterEach, test } from "node:test"
+import { __setHttpFetchForTest } from "../src/net.mjs"
 import assert from "node:assert/strict"
 
 import { billingEndpoint, billingHeaders, csrfCode, parseBilling, usageHook } from "../src/hooks/usage.mjs"
 import { CAPI_URL, OAUTH_BASE } from "../src/context.mjs"
 
 const realFetch = globalThis.fetch
+// usage 现在走 httpFetch（node:https 直连），测试用同一个注入点
+
 
 afterEach(() => {
   globalThis.fetch = realFetch
+  __setHttpFetchForTest(null)
 })
 
 /** 造一份 BillingStatus 响应 */
@@ -24,12 +28,12 @@ function billingResponse(stats, extra = {}) {
 
 function mockFetch(bodies, { ok = true, status = 200 } = {}) {
   const calls = []
-  globalThis.fetch = async (url, init) => {
+  __setHttpFetchForTest(async (url, init) => {
     calls.push({ url: String(url), init })
     const body = bodies.length > 1 ? bodies.shift() : bodies[0]
     const text = typeof body === "string" ? body : JSON.stringify(body)
     return new Response(text, { status: ok ? status : status, headers: { "content-type": "application/json" } })
-  }
+  })
   return calls
 }
 

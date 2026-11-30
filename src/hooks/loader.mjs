@@ -67,6 +67,7 @@ import { toUpstreamBody, trimTranscript } from "../body.mjs"
 import { collectCompletion, translateSse } from "../wire.mjs"
 import { classifyUpstream, isAuthFailure, isRateLimit, redactUrl, toOpenAiError } from "../errors.mjs"
 import { createPacer } from "../pacing.mjs"
+import { httpFetch } from "../net.mjs"
 import { csrfCode } from "../login/cookie.mjs"
 
 // ── 上游常量（只在这里改）────────────────────────────────────────────
@@ -739,7 +740,7 @@ async function handleChat(args, creds, state) {
             `signalAborted=${Boolean(signal?.aborted)}`,
         )
       }
-      res = await fetch(chatUrl, {
+      res = await httpFetch(chatUrl, {
         method: "POST",
         // ⚠ 显式不复用连接：实测「首次成功、之后每次 ECONNRESET」是典型的
         //   连接池里留着半死连接（上一次流式响应结束后，socket 已被上游收走，

@@ -19,6 +19,7 @@
 //   而这个钩子只是装饰性信息。也**绝不编数字**。
 
 import { CAPI_URL, OAUTH_BASE } from "../context.mjs"
+import { httpFetch } from "../net.mjs"
 
 export const BILLING_ACTION = "DescribeUserBillingStatus"
 
@@ -225,7 +226,7 @@ export function usageHook() {
     const now = Date.now()
     let text = ""
     try {
-      const res = await fetch(billingEndpoint(cred, now), {
+      const res = await httpFetch(billingEndpoint(cred, now), {
         method: "POST",
         headers: billingHeaders(cred, now),
         // ⚠ data 里不许有任何字段（上游对键做严格校验）

@@ -1,6 +1,6 @@
 # 腾讯 OrcaTerm · magpie / OpenCode 供应商插件
 
-> `0.3.0` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
+> `0.4.0` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
 >
 > 本文档只描述**当前代码**的行为。版本变更历史见 [`CHANGELOG.md`](./CHANGELOG.md)，
 > 各家反代仓库的方案取舍见 [`INTEGRATION.md`](./INTEGRATION.md)。
@@ -217,6 +217,16 @@ magpie provider test orcaterm            # 出字验证
 | `ORCATERM_TOOLS_BRIDGE` | 工具桥档位：`off` / `safe`（默认）/ `all`。`all` 的语义见第 9 节第 2 条 |
 | `ORCATERM_MIN_INTERVAL_MS` | 覆盖同账号最小间隔（排查限流时用，调小等于主动撞 429） |
 | `ORCATERM_REFRESH_LEAD_MS` | 续期提前量：离过期还有多久就让宿主去换 JWT |
+| `ORCATERM_TRANSPORT` | `https`（默认）= `node:https` 直连；`fetch` = 退回全局 fetch + 临时剥代理变量 |
+| `ORCATERM_DIRECT_FETCH` | 只对 `ORCATERM_TRANSPORT=fetch` 生效：设 `0` 关掉"剥代理" |
+
+**为什么默认用 `node:https` 而不是 `fetch`**（这是实测出来的，不是偏好）：
+
+magpie 宿主进程带着 `HTTPS_PROXY` 起来时，**Bun 会在启动阶段就把代理解析固化进全局 `fetch`** ——
+运行时 `delete process.env.HTTPS_PROXY` 对它无效。代理一旦抽风，本插件所有外发请求会在约
+**5 秒后 `ECONNRESET`**：同样的代码、同样的时刻，插件进程外 18/18 全通，宿主内 30~70% 被重置。
+`node:https` 不读那几个代理变量，并且**显式传 agent**（Node ≥24 在 `NODE_USE_ENV_PROXY=1` 时
+默认 agent 也会吃 env 代理）—— 两套运行时下都能强制直连。
 
 排查用的调试变量（不影响业务）：`ORCATERM_DEBUG_FILE=<路径>` 会把每次上游请求的
 URL / 头名 / 重试次数追加写进该文件，用于定位「间歇性连接被重置」这类只有宿主环境

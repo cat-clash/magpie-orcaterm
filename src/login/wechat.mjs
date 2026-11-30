@@ -1,3 +1,4 @@
+import { httpFetch } from "../net.mjs"
 // OrcaTerm 的 OAuth 细节 —— 扫码入口、token 换取、续期、JWT 读法。
 //
 // ═══ 三代凭证，按可靠性递减 ═══════════════════════════════════════════
@@ -152,7 +153,7 @@ export function looksLikeAccessToken(s) {
 export async function issueAccessToken({
   session,
   base = OAUTH_BASE,
-  fetchImpl = globalThis.fetch,
+  fetchImpl = httpFetch,
   timeoutMs = 20_000,
   now = Date.now,
 } = {}) {
@@ -225,7 +226,7 @@ export async function issueAccessToken({
  * @param {object} [opts]
  * @returns {Promise<{ accessToken: string, expiresAt: number }>}
  */
-export async function refreshOAuthToken(token, { base = OAUTH_BASE_LEGACY, fetchImpl = globalThis.fetch, timeoutMs = 15_000, now = Date.now } = {}) {
+export async function refreshOAuthToken(token, { base = OAUTH_BASE_LEGACY, fetchImpl = httpFetch, timeoutMs = 15_000, now = Date.now } = {}) {
   const current = String(token ?? "").trim()
   if (!current) throw new LoginError("BAD_SESSION", "没有可续期的 token。")
 
@@ -264,7 +265,7 @@ export async function refreshOAuthToken(token, { base = OAUTH_BASE_LEGACY, fetch
  *
  * @param {{ base?: string, fetchImpl?: typeof fetch, timeoutMs?: number }} [opts]
  */
-export async function startWechatLogin({ base = OAUTH_BASE_LEGACY, fetchImpl = globalThis.fetch, timeoutMs = 20_000 } = {}) {
+export async function startWechatLogin({ base = OAUTH_BASE_LEGACY, fetchImpl = httpFetch, timeoutMs = 20_000 } = {}) {
   const origin = String(base).replace(/\/+$/, "")
   let res
   try {
@@ -314,7 +315,7 @@ export async function exchangeWechatCode({
   code,
   state,
   base = OAUTH_BASE_LEGACY,
-  fetchImpl = globalThis.fetch,
+  fetchImpl = httpFetch,
   timeoutMs = 20_000,
   now = Date.now,
 }) {

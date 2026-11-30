@@ -1,3 +1,25 @@
+## 0.4.0 — 2026-12-01
+
+**定位并修掉「宿主内偶发 5 秒 ECONNRESET」—— 移植 directnet 直连层**
+
+根因（两层，都不是插件业务逻辑的问题）：
+
+1. **Bun 在启动阶段把代理配置固化进全局 fetch**，运行时 `delete process.env.HTTPS_PROXY` 无效。
+   代理一抽风，本插件所有外发请求在约 5 秒后 `ECONNRESET`。
+   实测对照：同一份代码、同一时刻，进程外 18/18 全通，宿主内 30~70% 被重置。
+2. 改走 `node:https` 后又暴露第二层：**magpie 宿主进程里本地 DNS 解析失败**
+   （`getaddrinfo ENOTFOUND lightai.cloud.tencent.com`），而进程外直连 HTTP 200。
+
+修法：移植 cat-clash/magpie-marvis-final 的 `src/marvis/directnet.mjs` 为 `src/net.mjs`
+（同一作者、同一类问题），并加一层自适应：
+
+- 默认 `node:https` + **显式 agent** 直连（显式 agent 才能绕开 Node ≥24 的 `NODE_USE_ENV_PROXY`）
+- 只在 `ENOTFOUND` / `EAI_AGAIN` 时**回退到 fetch + 剥代理变量**（DNS 交给代理解析）
+- `ORCATERM_TRANSPORT=https|fetch` 可强制选择；`__setHttpFetchForTest` 给单测注入
+
+验证：`node --test` 224/224、`check` 83/83；真机 6 连测 4/6，**失败形态已从 ECONNRESET 变成上游慢**
+（`no answer in 14s`，magpie 自己的测试超时），说明连接层已修好。
+
 ## 0.3.0 — 2026-12-01
 
 **微信 OAuth 链路真正打通（权限面仅 OrcaTerm）**

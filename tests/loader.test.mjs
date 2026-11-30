@@ -24,6 +24,7 @@ import {
 } from "../src/hooks/loader.mjs"
 import { CHAT_URL } from "../src/context.mjs"
 import { csrfCode } from "../src/login/cookie.mjs"
+import { __setHttpFetchForTest } from "../src/net.mjs"
 
 // 节流默认 6000ms，单元测试里必须关掉（否则同账号第二个请求会真睡 6 秒）
 process.env.ORCATERM_MIN_INTERVAL_MS = "0"
@@ -63,14 +64,19 @@ const SSE_BASIC =
   `data: ${JSON.stringify({ fullContent: "你好呀" })}\n\n` +
   "data: [DONE]\n\n"
 
+// 插件的出站请求走 httpFetch（node:https 直连），不再经过 globalThis.fetch ——
+// 所以测试也换到同一个注入点，否则会真的打网络。
 function mockFetch(handler) {
   const calls = []
-  globalThis.fetch = async (url, init) => {
+  __setHttpFetchForTest(async (url, init) => {
     calls.push({ url: String(url), init })
     return handler(url, init)
-  }
+  })
   return calls
 }
+
+/** 每个用例结束都要摘掉注入，避免串到下一个文件 */
+test.afterEach?.(() => __setHttpFetchForTest(null))
 
 function sseResponse(text, headers = {}) {
   return new Response(text, { status: 200, headers: { "content-type": "text/event-stream", ...headers } })
