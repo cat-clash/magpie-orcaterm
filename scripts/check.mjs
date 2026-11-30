@@ -616,7 +616,10 @@ const BLOCKS = { "upstream-table": renderUpstreamTable, "model-table": renderMod
 grp("⑥ 文档一致性")
 
 const readmePath = join(ROOT, "README.md")
-let readme = readText(readmePath)
+// ⚠ 换行必须先归一成 LF 再比。渲染块恒为 LF，而 CI 在 Windows runner 上 checkout
+//   可能落成 CRLF —— 不归一会「本地绿、CI 红」，而且报错只说"第 N 行不一致"，
+//   肉眼看两行一模一样，最容易白耗半天。（首次上 CI 就踩了这条，两个生成块都红。）
+let readme = readText(readmePath).replace(/\r\n/g, "\n")
 
 // --write 是唯一的写入路径：源码都抽不出来时拒绝写，免得把 README 刷成空表
 if (WRITE) {

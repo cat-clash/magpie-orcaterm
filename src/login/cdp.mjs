@@ -172,6 +172,11 @@ export function pickFreePort() {
  * ⚠ 这里刻意不用 `fetch`：见文件头「坑 3」。用 `node:net` 直接写 HTTP/1.1，
  *   `HTTP_PROXY` 之类环境变量对它完全无效。
  *
+ * ⚠⚠ 另一个实测坑：**Chrome/Edge 的 DevTools HTTP 服务不遵守 `Connection: close`** ——
+ *   它照常回 `Content-Length`，然后把连接挂着。所以不能「等 socket close 再解析」，
+ *   那样每次探测都必然超时（实测：端口明明在答，探针却一直报「没起来」）。
+ *   正确做法：每收到一段数据就尝试按 `Content-Length` / `chunked` 判完整，完整就立刻返回。
+ *
  * @param {number} port
  * @param {string} path
  * @param {{ timeoutMs?: number, method?: string, body?: string, headers?: Record<string, string> }} [opts]
@@ -180,13 +185,21 @@ export function pickFreePort() {
 export function httpGetLocal(port, path, { timeoutMs = 2500, method = "GET", body = "", headers = {} } = {}) {
   return new Promise((resolve, reject) => {
     let settled = false
+    let timer = null
+    let sock = null
+
     const finish = (fn, value) => {
       if (settled) return
       settled = true
+      if (timer) clearTimeout(timer)
+      try {
+        sock?.destroy()
+      } catch {
+        /* ignore */
+      }
       fn(value)
     }
 
-    let sock
     try {
       sock = net.connect(port, "127.0.0.1", () => {
         const head = [`${method} ${path} HTTP/1.1`, `Host: 127.0.0.1:${port}`, "Connection: close"]
@@ -203,32 +216,60 @@ export function httpGetLocal(port, path, { timeoutMs = 2500, method = "GET", bod
     sock.on("data", (chunk) => {
       buf += chunk.toString("utf8")
       // 正常响应远小于这个数；超过说明对端在灌垃圾
-      if (buf.length > 8 * 1024 * 1024) sock.destroy()
+      if (buf.length > 8 * 1024 * 1024) {
+        finish(reject, new CdpError("BAD_RESPONSE", "回环响应过大。"))
+        return
+      }
+      const parsed = parseLoopbackHttp(buf)
+      if (parsed) finish(resolve, parsed)
     })
     sock.on("error", (err) => finish(reject, err))
     sock.on("close", () => {
-      const idx = buf.indexOf("\r\n\r\n")
-      if (idx < 0) {
-        finish(reject, new CdpError("BAD_RESPONSE", "回环响应不完整。"))
-        return
-      }
-      const head = buf.slice(0, idx)
-      const status = Number((head.match(/^HTTP\/1\.[01] (\d{3})/) ?? [])[1] ?? 0)
-      let payload = buf.slice(idx + 4)
-      if (/transfer-encoding:\s*chunked/i.test(head)) payload = dechunk(payload)
-      finish(resolve, { status, headers: head, body: payload })
+      // 少数服务端确实会关连接：那种情况在这里收尾
+      const parsed = parseLoopbackHttp(buf)
+      if (parsed) finish(resolve, parsed)
+      else finish(reject, new CdpError("BAD_RESPONSE", "回环响应不完整。"))
     })
 
-    const timer = setTimeout(() => {
-      try {
-        sock.destroy()
-      } catch {
-        /* ignore */
-      }
+    timer = setTimeout(() => {
       finish(reject, new CdpError("LOCAL_TIMEOUT", "回环请求超时。"))
     }, timeoutMs)
     timer.unref?.()
   })
+}
+
+/**
+ * 判「已收到的字节是不是一个完整响应」。
+ *
+ * 三种收尾方式都认：`Content-Length`、`chunked` 的 0 结束块、以及（兜底）连接关闭。
+ *
+ * @param {string} buf 已收到的原始文本
+ * @returns {{ status: number, headers: string, body: string } | null}
+ */
+function parseLoopbackHttp(buf) {
+  const idx = buf.indexOf("\r\n\r\n")
+  if (idx < 0) return null
+  const head = buf.slice(0, idx)
+  const status = Number((head.match(/^HTTP\/1\.[01] (\d{3})/) ?? [])[1] ?? 0)
+  if (!status) return null
+  const rest = buf.slice(idx + 4)
+
+  if (/transfer-encoding:\s*chunked/i.test(head)) {
+    const body = dechunk(rest)
+    return body === null ? null : { status, headers: head, body }
+  }
+
+  const lenMatch = /content-length:\s*(\d+)/i.exec(head)
+  if (lenMatch) {
+    const want = Number(lenMatch[1])
+    // 回环上我们只读 JSON/文本（ASCII 为主），按字符长度比较足够；
+    // 真正的二进制体不会出现在这里（探测的都是 /json/*）
+    if (rest.length < want) return null
+    return { status, headers: head, body: rest.slice(0, want) }
+  }
+
+  // 既无长度也不是 chunked：只能等连接关闭，交给调用方处理
+  return null
 }
 
 /**
@@ -587,17 +628,25 @@ export async function withBrowserSession(opts, fn) {
   }
 }
 
-/** HTTP chunked 解码（回环调试端口也用 chunked）。 */
+/**
+ * HTTP chunked 解码（回环调试端口也用 chunked）。
+ *
+ * 返回 `null` 表示「还没收完」—— 调用方据此决定继续等，而不是把半包当完整响应。
+ *
+ * @param {string} payload 头部之后的正文
+ * @returns {string | null}
+ */
 function dechunk(payload) {
   let out = ""
   let rest = payload
   for (;;) {
     const nl = rest.indexOf("\r\n")
-    if (nl < 0) break
+    if (nl < 0) return null // 长度行还没到齐
     const size = parseInt(rest.slice(0, nl).trim(), 16)
-    if (!Number.isFinite(size) || size <= 0) break
+    if (!Number.isFinite(size)) return null
+    if (size === 0) return out // 终止块
+    if (rest.length < nl + 2 + size + 2) return null // 这一块还没收全
     out += rest.slice(nl + 2, nl + 2 + size)
     rest = rest.slice(nl + 2 + size + 2)
   }
-  return out
 }
