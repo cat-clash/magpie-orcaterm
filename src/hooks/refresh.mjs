@@ -23,8 +23,17 @@
 
 import { LoginError, OAUTH_BASE, issueAccessToken, looksLikeAccessToken, readTokenClaims, refreshOAuthToken } from "../login/wechat.mjs"
 
-/** 距到期还剩这么久就不再动网络（宿主已经在 lead 时间点调过来了）。 */
-export const REFRESH_SKEW_MS = 5 * 60 * 1000
+/**
+ * 「还新鲜就先不动网络」的阈值 —— 必须**明显大于**宿主的 `refreshLead`。
+ *
+ * ⚠ 这个数字不是随便定的，它和 auth.mjs 的 `refreshLead`（默认 30 分钟）耦合：
+ *   宿主是「距到期 30 分钟时调一次 refresh」。如果这里的阈值小于 30 分钟
+ *   （比如 5 分钟），那一次调用回来时剩余时间正好是 30 分钟 > 阈值 → 直接跳过，
+ *   于是**永远续不上**，等到真过期就变「需要重新登录」。
+ *   取 1 小时：到点续期一定放行，而宿主启动/加载时（token 刚发、剩 ~2 小时）
+ *   不会白换一次。
+ */
+export const REFRESH_LEAD_GUARD_MS = 60 * 60 * 1000
 
 /** 登录真失效的判据（只认这三个，别扩大）。 */
 const FATAL_RE = /NEED_UIN_AND_SKEY|VERIFY_[A-Z_]+|10050000/i
@@ -167,9 +176,10 @@ export async function refreshAccount(creds, options = {}) {
   if (!session && !token) return mergeCreds(original, {})
 
   if (!force && session) {
-    // JWT 还新鲜就不用动网络：宿主是按 refreshLead 的节奏调过来的，重复换只是徒增请求。
+    // JWT 离到期还很远（宿主只是顺手调了一下）就不用动网络。
+    // 判据见 REFRESH_LEAD_GUARD_MS 的注释：它必须明显大于宿主的 refreshLead。
     const exp = expiryOf(original, now)
-    if (exp && exp - now() > REFRESH_SKEW_MS) return mergeCreds(original, {})
+    if (exp && exp - now() > REFRESH_LEAD_GUARD_MS) return mergeCreds(original, {})
   }
 
   try {

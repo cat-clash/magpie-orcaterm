@@ -7,7 +7,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 
 import {
-  REFRESH_SKEW_MS,
+  REFRESH_LEAD_GUARD_MS,
   expiryOf,
   kindOf,
   mergeCreds,
@@ -64,8 +64,8 @@ function oauthCreds({ expires, session = SESSION, access } = {}) {
 test("refreshHook 返回 async 函数（SPEC: async (creds) => creds）", async () => {
   const hook = refreshHook()
   assert.equal(typeof hook, "function")
-  // 时间戳放在未来：这条只验形状，不许真的去打上游（测试铁律：不联网）
-  const out = await hook(oauthCreds({ expires: Date.now() + 3600_000 }), undefined)
+  // 剩 2 小时 → 走「还新鲜」的短路分支，保证这条测试不发网络请求（测试铁律：不联网）
+  const out = await hook(oauthCreds({ expires: Date.now() + 2 * 60 * 60 * 1000 }), undefined)
   assert.equal(typeof out, "object")
   assert.ok(out && !Array.isArray(out))
 })
@@ -105,14 +105,26 @@ test("oauth 且已过期 → 调 OAuthIssueAccessToken，合并出新 access/exp
   assert.notEqual(out.access, old.access)
 })
 
-test("oauth 且 JWT 还新鲜 → 不动网络，原样返回", async () => {
+test("oauth 且 JWT 还有 2 小时 → 不动网络，原样返回", async () => {
   const fetchImpl = fakeFetch(() => {
     throw new Error("不该发请求")
   })
-  const old = oauthCreds({ expires: Date.now() + REFRESH_SKEW_MS + 60_000 })
+  const old = oauthCreds({ expires: Date.now() + 2 * 60 * 60 * 1000 })
   const out = await refreshAccount(old, { fetchImpl })
   assert.equal(fetchImpl.calls.length, 0)
   assert.deepEqual(out, old)
+})
+
+test("宿主提前 30 分钟调过来 → 必须真的续（否则永远续不上）", async () => {
+  // auth.mjs 的 refreshLead 默认 30 分钟：那一次调用时剩余 30 分钟，
+  // 如果「还新鲜就跳过」的阈值小于 30 分钟，续期就永远不会发生。
+  const fetchImpl = fakeFetch(() => ({
+    data: { Response: { AccessToken: jwt({ userId: "u-42", exp: Math.floor(Date.now() / 1000) + 7200 }) } },
+  }))
+  const old = oauthCreds({ expires: Date.now() + 30 * 60 * 1000 })
+  await refreshAccount(old, { fetchImpl })
+  assert.equal(fetchImpl.calls.length, 1)
+  assert.ok(REFRESH_LEAD_GUARD_MS > 30 * 60 * 1000, "阈值必须大于宿主的 refreshLead")
 })
 
 test("force: true → 即使还新鲜也续", async () => {
