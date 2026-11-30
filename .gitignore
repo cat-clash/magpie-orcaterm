@@ -21,3 +21,6 @@ coverage/
 
 _test.log
 _check.log
+
+_login-*.txt
+_probe-*.mjs
