@@ -1,3 +1,15 @@
+## 0.4.3 — 2026-12-01
+
+**图标换成 OrcaTerm 官方 favicon（矢量内嵌）**
+
+- 取自官网 `<link rel="icon">` 指向的 `favicon.d6ced2b3.svg`（`cloudcache.tencent-cloud.com/qcloud/orcaterm/website/`）
+- 以 `data:image/svg+xml;base64,…` 内嵌进 `package.json` 的 `magpie.icon` 与 `src/context.mjs` 的 `ICON`
+  （两处必须逐字一致：前者决定插件卡片，后者决定运行时）
+- 6.3 KB SVG → 8.5 KB data URI，远低于 1 MB 上限；矢量在 24/32/48/64 px 下都清晰
+- 顺手把那条只认 PNG 的测试放宽到 `data:image/(svg+xml|png)`：magpie 的 ownIcon 两种都收
+
+验证：`node --test` 225/225、`check` 83/83；用 Chrome 渲染 24/32/48/64 四档截图确认无糊边。
+
 ## 0.4.2 — 2026-12-01
 
 **`ORCATERM_LOGIN_MODE=console`：命令行也能切到控制台链路**

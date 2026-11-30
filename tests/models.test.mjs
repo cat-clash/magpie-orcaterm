@@ -117,20 +117,29 @@ test("工具桥：safe 只开 Bash/WebFetch，all 再加三个 remote_*", () => 
   }
 })
 
-test("ICON 是合法 PNG data URI，且 ≤1MB", () => {
-  assert.ok(ICON.startsWith("data:image/png;base64,"), "图标必须是 PNG data URI")
-  const b64 = ICON.slice("data:image/png;base64,".length)
+test("ICON 是合法的 data:image/* data URI，且 ≤1MB", () => {
+  // magpie 的 ownIcon 只要求 https:// 或 data:image/ 开头；PNG 与 SVG 都收。
+  // 现在用的是官网 favicon（SVG，矢量、6KB），比 PNG 更清晰，所以断言放宽到两种。
+  assert.match(ICON, /^data:image\/(svg\+xml|png);base64,/, "图标必须是 data:image/*（svg 或 png）")
+  const b64 = ICON.replace(/^data:image\/[^;]+;base64,/, "")
   const bytes = Buffer.from(b64, "base64")
-  assert.ok(bytes.length > 0)
+  assert.ok(bytes.length > 0, "base64 要能解出字节")
   assert.ok(bytes.length <= 1024 * 1024, "≤1MB")
-  assert.deepEqual(
-    [...bytes.subarray(0, 8)],
-    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
-    "PNG 文件头",
-  )
-  // 尺寸写在 IHDR 里：宽高各 4 字节，大端
-  assert.equal(bytes.readUInt32BE(16), 64)
-  assert.equal(bytes.readUInt32BE(20), 64)
+
+  if (ICON.startsWith("data:image/png;base64,")) {
+    assert.deepEqual(
+      [...bytes.subarray(0, 8)],
+      [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+      "PNG 文件头",
+    )
+    // 尺寸写在 IHDR 里：宽高各 4 字节，大端
+    assert.equal(bytes.readUInt32BE(16), 64)
+    assert.equal(bytes.readUInt32BE(20), 64)
+  } else {
+    const svg = bytes.toString("utf8")
+    assert.ok(svg.trimStart().startsWith("<svg"), "SVG 必须以 <svg 开头")
+    assert.ok(svg.includes("viewBox="), "SVG 要有 viewBox，缩放才不会糊")
+  }
 })
 
 test("canonicalModelId：wire id / 裸 id / 展示名 / 别名 / provider 前缀 都归一到 wire id", () => {
