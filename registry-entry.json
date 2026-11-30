@@ -1,0 +1,12 @@
+{
+  "package": "magpie-orcaterm",
+  "version": "0.1.0",
+  "name": "腾讯 OrcaTerm TENCENT",
+  "providers": [
+    "orcaterm"
+  ],
+  "summary": {
+    "en": "Unofficial magpie / OpenCode provider plugin for Tencent Cloud OrcaTerm (遨驰终端): the built-in AI assistant exposed as an OpenAI-compatible endpoint, with 9 selectable models (DeepSeek-V4 Pro / Flash / V4.1-Flash, GLM-5.3 / 5.3-Flash / 5.2, Kimi-K3, Hy3, Hy4-preview). Two credential chains — the __Secure-ot_session cookie exchanged for a 2-hour auto-renewable OAuth JWT (default, scope limited to OrcaTerm), or the legacy console uin + skey cookie (fallback, scope equals the whole Tencent Cloud console). WeChat QR sign-in, console-cookie paste, local-browser import. SSE translation across content / reasoningContent / fullContent, HTTP-200 error envelopes (code 429 / 10050000), upstream-rate pacing, hunyuan_ai quota reporting and X-OrcaTerm-* response headers. Not affiliated with Tencent.",
+    "zh": "非官方 magpie / OpenCode 供应商插件：把腾讯云 OrcaTerm（遨驰终端）内置 AI 助手接成 OpenAI 兼容端点，9 个可选模型（DeepSeek-V4 Pro / Flash / V4.1-Flash、GLM-5.3 / 5.3-Flash / 5.2、Kimi-K3、Hy3、Hy4-preview）。两代凭据链路：__Secure-ot_session 换 2 小时可自动续期的 OAuth JWT（默认，权限面仅 OrcaTerm），或旧一代控制台 uin + skey cookie（兜底，权限面等同整个腾讯云控制台）。支持微信扫码签入、粘贴控制台 cookie、从本机浏览器导入。SSE 三套正文来源（content / reasoningContent / fullContent）翻译、HTTP 恒 200 的错误信封（code 429 / 10050000）、按账号节流、hunyuan_ai 额度上报与 X-OrcaTerm-* 响应头。与腾讯云官方无关。"
+  }
+}
