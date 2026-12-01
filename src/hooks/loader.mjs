@@ -742,12 +742,10 @@ async function handleChat(args, creds, state) {
       }
       res = await httpFetch(chatUrl, {
         method: "POST",
-        // ⚠ 显式不复用连接：实测「首次成功、之后每次 ECONNRESET」是典型的
-        //   连接池里留着半死连接（上一次流式响应结束后，socket 已被上游收走，
-        //   Bun 的池子还当它是活的，下一次写进去就重置）。
-        //   本插件的频率上限是 10 次/分钟，每次多一次握手（~200–400ms）完全可以接受，
-        //   换掉一整类"偶发但致命"的 reset。
-        headers: { ...headers, connection: "close" },
+        // ⚠ 不要加 connection: close —— 实测它对 ECONNRESET 没有帮助，
+        //   却让 node:https 的 keepAlive agent 失效、每次请求多一次 TLS 握手
+        //   （2026-12-02 用户实测「很久不出字」，一部分就是每次重握手的开销）。
+        headers,
         body: JSON.stringify(upstream),
         signal,
       })

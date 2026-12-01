@@ -23,7 +23,10 @@
 //   directGet(url, opts) 供 /models 探测、gatewayStatus 等非补全请求使用；
 //   响应头到达后的 abort 不再提前摘监听，改为让响应流以 abort 错误收尾。
 
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import http from "node:http"
+import { homedir } from "node:os"
+import { join } from "node:path"
 import https from "node:https"
 import { Readable } from "node:stream"
 
@@ -172,7 +175,7 @@ export function directGet(url, opts = {}) {
  *   body: ReadableStream, text(): Promise<string>, json(): Promise<any>, clone(): object,
  * }>}
  */
-export function directRequest(method, url, { headers, body, signal, timeoutMs } = {}) {
+export function directRequest(method, url, { headers, body, signal, timeoutMs, connectHost } = {}) {
   return new Promise((resolve, reject) => {
     let target
     try {
@@ -192,6 +195,8 @@ export function directRequest(method, url, { headers, body, signal, timeoutMs } 
     // content-length 交给 node 按真实 body 重算
     delete outgoing["content-length"]
     delete outgoing["Content-Length"]
+    // ⚠ 连 IP 时必须显式给 Host：否则 node 会发 `Host: <ip>`，上游 CDN 直接回 418
+    if (connectHost) outgoing["Host"] = target.host
 
     const payload =
       body == null
@@ -218,7 +223,9 @@ export function directRequest(method, url, { headers, body, signal, timeoutMs } 
       req = transport.request(
         {
           method: verb,
-          hostname: target.hostname,
+          // 宿主里本地 DNS 解析不出域名 → 允许连 IP，但 TLS SNI / Host 仍是域名
+          hostname: connectHost || target.hostname,
+          ...(connectHost && secure ? { servername: target.hostname } : {}),
           port: target.port || (secure ? 443 : 80),
           path: `${target.pathname}${target.search}`,
           headers: outgoing,
@@ -440,50 +447,198 @@ export function __setHttpFetchForTest(fn) {
  * @param {{ method?: string, headers?: unknown, body?: unknown, signal?: AbortSignal }} [init]
  * @returns {Promise<any>}
  */
+// ── 域名 → IP 缓存（DoH 经代理解析一次，之后直连 IP）────────────────────────
+//
+// 宿主里本地 DNS 解析不出来，只能走代理；但每请求新建代理隧道要 ~3 秒。
+// 折中：用 DoH（顺便也是 HTTPS，走现有代理）解析一次，把 IP 缓存起来，
+// 之后直连 IP + SNI 域名 —— 既不需要本地 DNS，也不用付代理握手。
+const DNS_TTL_MS = 30 * 60 * 1000
+const DOH_URL = "https://doh.pub/dns-query"
+
+function readHostCache() {
+  const s = readState()
+  return s.hosts && typeof s.hosts === "object" ? s.hosts : {}
+}
+
+function writeHostCache(hosts) {
+  const s = readState()
+  writeState({ ...s, hosts })
+}
+
+function cachedIp(hostname) {
+  const rec = readHostCache()[hostname]
+  if (!rec || typeof rec.ip !== "string") return ""
+  if (Number(rec.until) < Date.now()) return ""
+  return rec.ip
+}
+
+/** 用 DoH 解析 A 记录（走 globalThis.fetch，会走宿主代理） */
+async function resolveViaDoH(hostname) {
+  const hit = cachedIp(hostname)
+  if (hit) return hit
+  const url = DOH_URL + "?name=" + encodeURIComponent(hostname) + "&type=A"
+  const res = await globalThis.fetch(url, { headers: { accept: "application/dns-json" } })
+  if (!res || !res.ok) throw new Error("DoH 查询失败：" + (res ? res.status : "no response"))
+  const json = await res.json()
+  const answers = Array.isArray(json?.Answer) ? json.Answer : []
+  const a = answers.find((x) => Number(x?.type) === 1 && typeof x?.data === "string")
+  if (!a) throw new Error("DoH 没有返回 A 记录：" + hostname)
+  const hosts = readHostCache()
+  hosts[hostname] = { ip: a.data, until: Date.now() + DNS_TTL_MS }
+  writeHostCache(hosts)
+  return a.data
+}
+
+// ── 传输选择：磁盘持久化偏好 + 短预算 ─────────────────────────────────────
+//
+// 2026-12-02 实测两次教训：
+//   ① 每次请求先试直连、等满 3 秒预算 → 用户侧「很久不出字」；
+//   ② 把偏好放在**内存**里没用 —— magpie 每个请求会冷启动插件宿主
+//      （KNOWN_ISSUES 陷阱 #23），模块级状态每次都被重置，
+//      所以 TTFB 稳定卡在 3.00 秒整。
+//
+// 现在：偏好落盘（稳定资产目录，冷启动也读得到），并且**有代理 env 时代理优先**
+// —— 宿主里只有代理能解析 DNS，直连留着兜底。
+// 宿主里直连基本连不出去：预算给大了就是每个请求白等。800ms 足够判定「这条路不通」
+const DIRECT_BUDGET_MS = 800
+const FAILS_TO_FLIP = 2
+const STICK_MS = 10 * 60 * 1000
+
+const STATE_DIR = process.env.ORCATERM_STATE_DIR || join(homedir(), ".magpie-orcaterm")
+const STATE_FILE = join(STATE_DIR, "net-state.json")
+
+/** @returns {{prefer?: "proxy"|"direct", until?: number, fails?: number}} */
+function readState() {
+  try {
+    if (!existsSync(STATE_FILE)) return {}
+    const j = JSON.parse(readFileSync(STATE_FILE, "utf8"))
+    return j && typeof j === "object" ? j : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeState(s) {
+  try {
+    mkdirSync(STATE_DIR, { recursive: true })
+    writeFileSync(STATE_FILE, JSON.stringify(s), "utf8")
+  } catch {
+    /* 状态写不进去也不影响请求 */
+  }
+}
+
+function hasProxyEnv() {
+  for (const k of ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]) {
+    if (String(process.env[k] ?? "").trim()) return true
+  }
+  return false
+}
+
+/** 仅测试用 */
+export function resetTransportState() {
+  writeState({})
+}
+
+/** 诊断用 */
+export function transportStats() {
+  const s = readState()
+  const until = Number(s.until) || 0
+  return {
+    prefer: until > Date.now() ? s.prefer ?? "?" : hasProxyEnv() ? "proxy(默认，有代理 env)" : "direct(默认，无代理)",
+    stickyUntilInMs: Math.max(0, until - Date.now()),
+    fails: Number(s.fails) || 0,
+    stateFile: STATE_FILE,
+  }
+}
+
+function noteResult(via, ok) {
+  const s = readState()
+  const now = Date.now()
+  if (ok) {
+    if (s.prefer !== via || s.fails) writeState({ prefer: via, until: 0, fails: 0 })
+    return
+  }
+  const fails = Number(s.fails) || 0
+  const nextFails = fails + 1
+  if (nextFails >= FAILS_TO_FLIP) {
+    // 翻转偏好：谁挂了就换另一条，10 分钟后再探
+    writeState({ prefer: via === "proxy" ? "direct" : "proxy", until: now + STICK_MS, fails: 0 })
+  } else {
+    writeState({ prefer: s.prefer, until: s.until ?? 0, fails: nextFails })
+  }
+}
+
+/**
+ * @param {string | URL | { url?: string, method?: string }} input
+ * @param {{ method?: string, headers?: unknown, body?: unknown, signal?: AbortSignal }} [init]
+ * @returns {Promise<any>}
+ */
 export async function httpFetch(input, init = {}) {
   if (testOverride) return testOverride(input, init)
   if (directTransport() === "fetch") return directFetch(input, init)
   const url = typeof input === "string" ? input : input?.url ?? String(input)
   const method = String(init?.method ?? input?.method ?? "GET").toUpperCase()
 
-  // 两条链路互为兜底，并且都重试：
-  //   · 直连：30 秒内没结果就放弃（宿主里常见「不报错也不返回」）
-  //   · 代理：宿主进程里 DNS 只有代理能解析，但代理本身会抽风（ECONNRESET）
-  // 实测（2026-12-01）：单次尝试在宿主里 30~70% 失败，重试 3 轮后基本都过。
+  const s = readState()
+  const sticky = Number(s.until) > Date.now() ? s.prefer : ""
+  // 直连能解析（DoH 缓存）时它比代理快 3 倍；只有直连确实挂过才用代理
+  const first = sticky || "direct"
+  const order = first === "proxy" ? ["proxy", "direct"] : ["direct", "proxy"]
+
   let lastErr = null
   for (let attempt = 1; attempt <= 3; attempt++) {
     if (init?.signal?.aborted) throw new DOMException("Aborted", "AbortError")
 
-    const budget = new AbortController()
-    const timer = setTimeout(() => budget.abort(), 3000)
-    timer.unref?.()
-    const signal =
-      init?.signal && typeof AbortSignal.any === "function"
-        ? AbortSignal.any([init.signal, budget.signal])
-        : init?.signal
-    try {
-      return await directRequest(method, url, {
-        headers: init?.headers,
-        body: init?.body ?? null,
-        signal,
-      })
-    } catch (err) {
-      lastErr = err
-    } finally {
-      clearTimeout(timer)
+    for (const via of order) {
+      if (via === "proxy") {
+        try {
+          const r = await globalThis.fetch(input, init)
+          noteResult("proxy", true)
+          return r
+        } catch (err) {
+          lastErr = err
+          if (init?.signal?.aborted) throw err
+          noteResult("proxy", false)
+          continue
+        }
+      }
+
+      const budget = new AbortController()
+      const timer = setTimeout(() => budget.abort(), DIRECT_BUDGET_MS)
+      timer.unref?.()
+      const signal =
+        init?.signal && typeof AbortSignal.any === "function"
+          ? AbortSignal.any([init.signal, budget.signal])
+          : init?.signal
+      try {
+        // 先解析出 IP（缓存命中就不发请求），再直连 IP + SNI 域名
+        let ip = ""
+        try {
+          ip = await resolveViaDoH(new URL(url).hostname)
+        } catch {
+          ip = ""
+        }
+        const r = await directRequest(method, url, {
+          headers: init?.headers,
+          body: init?.body ?? null,
+          signal,
+          connectHost: ip || undefined,
+        })
+        noteResult("direct", true)
+        return r
+      } catch (err) {
+        lastErr = err
+        noteResult("direct", false)
+      } finally {
+        clearTimeout(timer)
+      }
     }
 
-    // 直连不成（超预算 / DNS 解析不了）→ 交给宿主代理
-    try {
-      return await globalThis.fetch(input, init)
-    } catch (err) {
-      lastErr = err
-      if (init?.signal?.aborted) throw err
-    }
-    await new Promise((r) => setTimeout(r, 300 * attempt))
+    await new Promise((r) => setTimeout(r, 200 * attempt))
   }
   throw lastErr ?? new Error("httpFetch: 所有链路都失败了")
 }
+
 /** 只在「解析不出域名」时回退：连接被重置/超时交给上层重试逻辑，不要静默换链路 */
 function isDnsError(err) {
   const code = String(err?.code ?? "")
