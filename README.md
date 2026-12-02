@@ -1,6 +1,6 @@
 # 腾讯 OrcaTerm · magpie / OpenCode 供应商插件
 
-> `0.4.4` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
+> `0.4.5` · provider id 固定为 **`orcaterm`**（已有账号、路由组、模型配置全部无缝沿用）
 >
 > 本文档只描述**当前代码**的行为。版本变更历史见 [`CHANGELOG.md`](./CHANGELOG.md)，
 > 各家反代仓库的方案取舍见 [`INTEGRATION.md`](./INTEGRATION.md)。
@@ -97,7 +97,7 @@ magpie provider test orcaterm            # 出字验证
 登录成功后：
 
 - 卡片上的账号名取 `accountId`，去重靠 `uid`；
-- 额度显示来自 `hunyuan_ai` 那一条 `usageStats`，单位是「次」；
+- 额度卡片显示「免费 · 10 次/分钟」（静态文本，不查上游 —— 原因见 CHANGELOG 0.4.5 / 0.2.1 / 0.1.1）；
 - 凭据过期由 `auth.refresh` 续期。**新链路**（`kind: "oauth"`）能自己续，旧链路
   （`kind: "cookie"`）续不了，只能重新登录。
 

@@ -1,3 +1,28 @@
+## 0.4.5 — 2026-12-02
+
+**额度卡片改为「免费」，并修掉一个会让插件宿主崩溃的路径**
+
+现象：`magpie quota` 对本 provider 报 `the plugin host is gone` / `exit status 1`，
+卡片显示「剩余额度未知」，**且崩溃后 provider 同时不可用**。
+
+根因：额度接口 `DescribeUserBillingStatus` 走 `node:https` 直连时，响应头已到、读 body 时被
+`socket hang up`。这个错误发生在 `directRequest` resolve 之后，`req.on("error")` 监听已被
+清理，没人接 → `unhandled 'error'` → 宿主退出。对话接口不触发（它走的是流式读、路径不同）。
+
+改法：`usage` 钩子**不再发任何网络请求**，静态返回 magpie 的 text 窗口
+（`{ name, used: 0, remaining: 100, display: "免费 · 10 次/分钟", text: true }`，
+与 chatbox-bulk / loomy 的写法一致）。
+
+为什么这是如实的：这四个产品线的 AI 助手本来就是免费功能（套餐 `hunyuan_ai` 1000 次/月，
+实测计数长期为 0，真实约束是 10 次/分的限流）。**不编任何数字**：text 窗口不带 `limit` / `unit`，
+magpie 不会渲染成进度条。
+
+- 未登录也返回同一窗口（产品事实，不依赖账号状态）
+- 不解析凭据（`parseBilling` / `billingHeaders` / `csrfCode` 保留为纯函数，测试照旧）
+- `tests/usage.test.mjs` 重写：8 条网络断言 → 6 条契约断言（静态 / 不碰网络 / 不读凭据）
+
+验证：`node --test`、`node scripts/check.mjs` 全绿；`magpie quota` 不再报 host gone。
+
 ## 0.4.4 — 2026-12-02
 
 ### 文档
