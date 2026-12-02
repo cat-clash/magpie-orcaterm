@@ -1,5 +1,11 @@
 ## 0.4.4 — 2026-12-02
 
+### 文档
+
+- 安装命令从本地路径改为 `magpie plugin add github:cat-clash/magpie-orcaterm`：本地路径安装的目录会被 magpie 清空（实测事故），且他人 clone 不到
+- 新增「同一后端的其他 provider」互链表：四个插件共用 lightai 后端与额度池，可同时安装
+
+
 **提速：定位「很久不出字」的真实开销，去掉两处白付的延迟**
 
 实测（网关 `/v1/chat/completions` 流式，`curl -w time_starttransfer`）：
